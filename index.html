@@ -18,6 +18,11 @@
     
     <!-- Babel for in-browser JSX compilation -->
     <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    
+    <!-- Firebase Compat SDK (Auth + Realtime Database) -->
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-auth-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.12.2/firebase-database-compat.js"></script>
 
 
     <script>
@@ -264,6 +269,25 @@ body.gx-crystal::after { opacity: 1; }
         // URL ของ Google Apps Script (Web App) สำหรับบันทึก/ดึงข้อมูลอัตโนมัติ
         const SHEET_API_URL = "https://script.google.com/macros/s/AKfycbyH5b7ekdRfJK97w02F946oLfhk-6kJTY1tYo3v36ePE4TCR4uj447EB-zx46CmvjlioQ/exec";
 
+        // ===== การเชื่อมต่อ Firebase (Realtime Database + Authentication) =====
+        const firebaseConfig = {
+            apiKey: "AIzaSyCj3FpcLpT1InwaHjRv5NAPicJ9WIpRyuk",
+            authDomain: "gp-mobile-shop-4bd1b.firebaseapp.com",
+            databaseURL: "https://gp-mobile-shop-4bd1b-default-rtdb.asia-southeast1.firebasedatabase.app",
+            projectId: "gp-mobile-shop-4bd1b",
+            storageBucket: "gp-mobile-shop-4bd1b.firebasestorage.app",
+            messagingSenderId: "942556644537",
+            appId: "1:942556644537:web:b6195d53ddebd4b70f8768",
+            measurementId: "G-5HRRHPD2XB"
+        };
+        if (!firebase.apps.length) {
+            firebase.initializeApp(firebaseConfig);
+        }
+        const auth = firebase.auth();
+        auth.languageCode = 'th'; // ส่งอีเมลยืนยันและรีเซ็ตรหัสผ่านเป็นภาษาไทย
+        const rtdb = firebase.database();
+        const FB_IMG_CACHE = {}; // แคชรูปในหน่วยความจำเพื่อโหลดเร็วขึ้น
+
         // รหัสไม่ซ้ำ (เดิมสุ่มแค่ 0-999 ซ้ำง่ายจนแก้สินค้าตัวหนึ่งไปทับอีกตัว): ใช้เวลา + ตัวนับ
         let _lastTs = 0;
         const nextTs = () => { const n = Date.now(); _lastTs = n > _lastTs ? n : _lastTs + 1; return _lastTs; };
@@ -277,10 +301,20 @@ body.gx-crystal::after { opacity: 1; }
         const isPhoneCat = (c) => c === 'เครื่องใหม่' || c === 'เครื่องมือ2';
         const deleteDriveImages = (items) => {
             try {
-                const ids = [];
-                items.forEach(it => getItemImages(it).forEach(u => { const id = driveId(u); if (id && !ids.includes(id)) ids.push(id); }));
-                if (!ids.length) return;
-                fetch(SHEET_API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'deleteImages', ids }) }).catch(() => {});
+                const driveIds = [];
+                items.forEach(it => getItemImages(it).forEach(u => {
+                    if (String(u).startsWith('fbimg:')) {
+                        const imgKey = String(u).slice(6);
+                        delete FB_IMG_CACHE[imgKey];
+                        rtdb.ref('images/' + imgKey).remove().catch(() => {});
+                    } else {
+                        const id = driveId(u);
+                        if (id && !driveIds.includes(id)) driveIds.push(id);
+                    }
+                }));
+                if (driveIds.length) {
+                    fetch(SHEET_API_URL, { method: 'POST', headers: { 'Content-Type': 'text/plain;charset=utf-8' }, body: JSON.stringify({ action: 'deleteImages', ids: driveIds }) }).catch(() => {});
+                }
             } catch (e) {}
         };
         // สรุปประวัติรายการจำนำ (ใช้ทั้งหน้าประวัติและใบเสร็จ)
@@ -364,7 +398,7 @@ body.gx-crystal::after { opacity: 1; }
                 <>
                     <div>
                         <label className="text-xs text-gray-500">แบรนด์</label>
-                        <select value={brand} onChange={e => onChange({ brand: e.target.value, model: '', resolved: '' })} className="w-full border p-2.5 rounded-xl text-sm bg-white">
+                        <select required value={brand} onChange={e => onChange({ brand: e.target.value, model: '', resolved: '' })} className="w-full border p-2.5 rounded-xl text-sm bg-white">
                             <option value="">-- เลือกแบรนด์ --</option>
                             {PHONE_BRANDS.map(b => <option key={b} value={b}>{b}</option>)}
                             <option value="อื่นๆ">อื่นๆ</option>
@@ -373,7 +407,7 @@ body.gx-crystal::after { opacity: 1; }
                     {brand && brand !== 'อื่นๆ' && (
                         <div>
                             <label className="text-xs text-gray-500">รุ่น</label>
-                            <select value={model} onChange={e => onChange({ brand, model: e.target.value, resolved: e.target.value === '__other__' ? '' : e.target.value })} className="w-full border p-2.5 rounded-xl text-sm bg-white">
+                            <select required value={model} onChange={e => onChange({ brand, model: e.target.value, resolved: e.target.value === '__other__' ? '' : e.target.value })} className="w-full border p-2.5 rounded-xl text-sm bg-white">
                                 <option value="">-- เลือกรุ่น --</option>
                                 {PHONE_MODEL_GROUPS[brand].map(g => (
                                     <optgroup key={g.label} label={g.label}>
@@ -425,11 +459,34 @@ body.gx-crystal::after { opacity: 1; }
         const driveId = (u) => { u = String(u || ''); if (u.startsWith('data:')) return ''; const m = /(?:[?&]id=|\/d\/)([\w-]{20,})/.exec(u); return m ? m[1] : ''; };
         const imgCandidates = (u) => { const id = driveId(u); return id ? [`https://lh3.googleusercontent.com/d/${id}=w1000`, `https://drive.google.com/thumbnail?id=${id}&sz=w1000`, u] : [u]; };
         const SafeImg = ({ src, alt, className }) => {
+            const isFb = typeof src === 'string' && src.startsWith('fbimg:');
+            const fbKey = isFb ? src.slice(6) : '';
+            const [fbData, setFbData] = useState(() => (isFb && FB_IMG_CACHE[fbKey]) ? FB_IMG_CACHE[fbKey] : '');
+            const [fbLoading, setFbLoading] = useState(() => isFb && !FB_IMG_CACHE[fbKey]);
             const [n, setN] = useState(0);
             const [tries, setTries] = useState(0);
-            const list = useMemo(() => imgCandidates(src), [src]);
-            useEffect(() => { setN(0); setTries(0); }, [src]);
-            if (!src || n >= list.length) {
+
+            useEffect(() => {
+                setN(0); setTries(0);
+                if (!isFb) { setFbData(''); setFbLoading(false); return; }
+                if (FB_IMG_CACHE[fbKey]) { setFbData(FB_IMG_CACHE[fbKey]); setFbLoading(false); return; }
+                let active = true;
+                setFbLoading(true);
+                rtdb.ref('images/' + fbKey).once('value').then(snap => {
+                    const val = snap.val() || '';
+                    if (val) FB_IMG_CACHE[fbKey] = val;
+                    if (active) { setFbData(val); setFbLoading(false); }
+                }).catch(() => { if (active) { setFbData(''); setFbLoading(false); } });
+                return () => { active = false; };
+            }, [src, isFb, fbKey]);
+
+            const resolvedSrc = isFb ? fbData : src;
+            const list = useMemo(() => imgCandidates(resolvedSrc), [resolvedSrc]);
+
+            if (isFb && fbLoading) {
+                return <div className={`${className} bg-gray-100 flex items-center justify-center text-gray-400`}><i className="fas fa-spinner fa-spin"></i></div>;
+            }
+            if (!resolvedSrc || n >= list.length) {
                 return <div onClick={src ? (e) => { e.stopPropagation(); setN(0); setTries(t => t + 1); } : undefined} title={src ? 'โหลดรูปไม่ได้ - แตะเพื่อลองใหม่' : ''} className={`${className} bg-gray-100 flex items-center justify-center text-gray-300 ${src ? 'cursor-pointer' : ''}`}><i className={src ? 'fas fa-rotate-right' : 'fas fa-image'}></i></div>;
             }
             return <img key={`${n}-${tries}`} src={list[n]} alt={alt || ''} loading="lazy" referrerPolicy="no-referrer" onError={() => setN(k => k + 1)} className={className} />;
@@ -447,8 +504,8 @@ body.gx-crystal::after { opacity: 1; }
             img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('อ่านไฟล์รูปไม่ได้ (รองรับ JPG / PNG / WebP)')); };
             img.src = url;
         });
-        // ย่อรูปแล้วแปลงเป็น JPEG (data URL)
-        const resizeToDataUrl = async (file, maxSide = 1000, quality = 0.82) => {
+        // ย่อรูปแล้วแปลงเป็น JPEG (data URL) ให้ขนาดกำลังดีสำหรับเก็บใน Firebase (ฟรี 100%)
+        const resizeToDataUrl = async (file, maxSide = 800, quality = 0.72) => {
             const img = await loadImageFromFile(file);
             const w0 = img.naturalWidth || img.width, h0 = img.naturalHeight || img.height;
             const scale = Math.min(1, maxSide / Math.max(w0, h0));
@@ -460,18 +517,13 @@ body.gx-crystal::after { opacity: 1; }
             ctx.drawImage(img, 0, 0, w, h);
             return canvas.toDataURL('image/jpeg', quality);
         };
-        // ส่งรูปขึ้น Google Drive แล้วได้ลิงก์กลับมา
+        // บันทึกรูปขึ้น Firebase Realtime Database (/images) แล้วคืนรหัสอ้างอิง fbimg:<id>
         const uploadToDrive = async (dataUrl, name) => {
-            const m = /^data:([^;]+);base64,(.*)$/.exec(dataUrl);
-            if (!m) throw new Error('ข้อมูลรูปไม่ถูกต้อง');
-            const response = await fetch(SHEET_API_URL, {
-                method: 'POST',
-                headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                body: JSON.stringify({ action: 'uploadImage', data: m[2], mime: m[1], name })
-            });
-            const result = await response.json();
-            if (!result.success) throw new Error(result.message || 'อัปโหลดรูปไม่สำเร็จ');
-            return result.url;
+            if (!isDataUrl(dataUrl)) throw new Error('ข้อมูลรูปไม่ถูกต้อง');
+            const imgId = 'img_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+            await rtdb.ref('images/' + imgId).set(dataUrl);
+            FB_IMG_CACHE[imgId] = dataUrl;
+            return 'fbimg:' + imgId;
         };
 
         // ช่องรูปสินค้า (ขั้นต่ำ 4 ช่อง เพิ่มได้ถึง 8): เลือกไฟล์ / ถ่ายรูป / วางลิงก์ก็ได้
@@ -520,7 +572,7 @@ body.gx-crystal::after { opacity: 1; }
                     }
                 }
                 const notes = [];
-                if (failed) notes.push(`⚠️ อัปโหลดไม่สำเร็จ ${failed} รูป (${lastErr}) - ตรวจอินเทอร์เน็ต และว่า Apps Script ถูก Deploy เวอร์ชันล่าสุดแล้ว`);
+                if (failed) notes.push(`⚠️ อัปโหลดไม่สำเร็จ ${failed} รูป (${lastErr}) - ตรวจอินเทอร์เน็ต และกฎความปลอดภัย (Rules) ของ Firebase Realtime Database`);
                 if (skipped) notes.push(`ช่องรูปเต็ม ข้ามไป ${skipped} รูป`);
                 setMsg(notes.join(' · '));
                 endBusy();
@@ -557,7 +609,7 @@ body.gx-crystal::after { opacity: 1; }
                         <input ref={fileRef} type="file" accept="image/*" multiple className="hidden" onChange={onPick} />
                         <input ref={camRef} type="file" accept="image/*" capture="environment" className="hidden" onChange={onPick} />
                     </div>
-                    <div className="text-[11px] text-gray-400">เลือกได้หลายรูปพร้อมกัน รูปจะถูกย่อและอัปโหลดขึ้น Google Drive อัตโนมัติ (รอสักครู่ต่อรูป) หรือจะวางลิงก์รูป (https://...) ในช่องด้านล่างก็ได้</div>
+                    <div className="text-[11px] text-gray-400">เลือกได้หลายรูปพร้อมกัน รูปจะถูกย่อและบันทึกขึ้น Firebase อัตโนมัติ (ฟรี 100%) หรือจะวางลิงก์รูป (https://...) ในช่องด้านล่างก็ได้</div>
                     {msg && <div className="text-xs text-red-500 font-medium">{msg}</div>}
 
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -896,42 +948,264 @@ body.gx-crystal::after { opacity: 1; }
         };
 
         // ==========================================
-        // 2. เข้าสู่ระบบ (Login)
+        // 2. เข้าสู่ระบบ / สมัครสมาชิก / ลืมรหัสผ่าน / ยืนยันอีเมล
         // ==========================================
-        const LoginView = ({ onLogin }) => {
-            const [username, setUsername] = useState('');
-            const [password, setPassword] = useState('');
-            const [error, setError] = useState('');
+        const authErrorTH = (err) => {
+            const code = err?.code || '';
+            if (code === 'auth/invalid-email') return 'รูปแบบอีเมลไม่ถูกต้อง';
+            if (code === 'auth/user-not-found' || code === 'auth/wrong-password' || code === 'auth/invalid-credential') return 'อีเมลหรือรหัสผ่านไม่ถูกต้อง';
+            if (code === 'auth/email-already-in-use') return 'อีเมลนี้ถูกสมัครใช้งานไปแล้ว';
+            if (code === 'auth/weak-password') return 'รหัสผ่านต้องมีความยาวอย่างน้อย 6 ตัวอักษร';
+            if (code === 'auth/too-many-requests') return 'ทำรายการบ่อยเกินไป กรุณารอสักครู่แล้วลองใหม่';
+            if (code === 'auth/network-request-failed') return 'เชื่อมต่ออินเทอร์เน็ตไม่ได้ กรุณาตรวจสอบสัญญาณ';
+            if (code === 'auth/operation-not-allowed') return 'ยังไม่ได้เปิดใช้งาน Email/Password ใน Firebase Console';
+            return 'เกิดข้อผิดพลาด: ' + (err?.message || code);
+        };
 
-            const handleSubmit = (e) => {
+        const LoginView = ({ onLogin, onNeedVerify }) => {
+            const [mode, setMode] = useState('login'); // 'login' | 'register' | 'forgot'
+            const [displayName, setDisplayName] = useState('');
+            const [email, setEmail] = useState('');
+            const [password, setPassword] = useState('');
+            const [confirmPassword, setConfirmPassword] = useState('');
+            const [showPass, setShowPass] = useState(false);
+            const [error, setError] = useState('');
+            const [info, setInfo] = useState('');
+            const [loading, setLoading] = useState(false);
+
+            const switchMode = (nextMode) => {
+                setMode(nextMode);
+                setError('');
+                setInfo('');
+                setPassword('');
+                setConfirmPassword('');
+            };
+
+            const handleSubmit = async (e) => {
                 e.preventDefault();
-                if (username.trim().toLowerCase() === 'admin' && password === 'Nf190448') {
-                    onLogin('admin', 'Admin');
-                } else {
-                    setError('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
+                setError('');
+                setInfo('');
+
+                if (mode === 'forgot') {
+                    if (!email.trim()) { setError('กรุณากรอกอีเมลที่ใช้สมัครสมาชิก'); return; }
+                    setLoading(true);
+                    try {
+                        await auth.sendPasswordResetEmail(email.trim());
+                        setInfo(`ส่งลิงก์รีเซ็ตรหัสผ่านไปที่ ${email.trim()} แล้ว กรุณาตรวจสอบกล่องจดหมาย (หรือโฟลเดอร์ Spam/จดหมายขยะ)`);
+                    } catch (err) {
+                        setError(authErrorTH(err));
+                    }
+                    setLoading(false);
+                    return;
+                }
+
+                if (mode === 'register') {
+                    if (!displayName.trim()) { setError('กรุณากรอกชื่อผู้ใช้งาน'); return; }
+                    if (password.length < 6) { setError('รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร'); return; }
+                    if (password !== confirmPassword) { setError('รหัสผ่านและยืนยันรหัสผ่านไม่ตรงกัน'); return; }
+                    setLoading(true);
+                    try {
+                        const cred = await auth.createUserWithEmailAndPassword(email.trim(), password);
+                        if (cred.user) {
+                            await cred.user.updateProfile({ displayName: displayName.trim() }).catch(() => {});
+                            await cred.user.sendEmailVerification();
+                            onNeedVerify(cred.user);
+                        }
+                    } catch (err) {
+                        setError(authErrorTH(err));
+                    }
+                    setLoading(false);
+                    return;
+                }
+
+                // mode === 'login'
+                setLoading(true);
+                try {
+                    const cred = await auth.signInWithEmailAndPassword(email.trim(), password);
+                    const user = cred.user;
+                    if (user && !user.emailVerified) {
+                        onNeedVerify(user);
+                    } else if (user) {
+                        const name = user.displayName || (user.email || email.trim()).split('@')[0];
+                        onLogin('admin', name);
+                    }
+                } catch (err) {
+                    setError(authErrorTH(err));
                     setPassword('');
                 }
+                setLoading(false);
             };
 
             return (
                 <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
                     <div className="max-w-md w-full bg-white rounded-2xl shadow-xl p-8 border border-gray-100 modal-enter">
-                        <div className="text-center mb-6">
-                            <img src={LOGO_SRC} alt="GP Mobile shop" className="h-24 w-auto mx-auto mb-4 object-contain" />
-                            <h1 className="text-2xl font-bold text-gray-800">เข้าสู่ระบบ GP Mobile shop</h1>
+                        <div className="text-center mb-5">
+                            <img src={LOGO_SRC} alt="GP Mobile shop" className="h-24 w-auto mx-auto mb-3 object-contain" />
+                            <h1 className="text-2xl font-bold text-gray-800">
+                                {mode === 'login' ? 'เข้าสู่ระบบ GP Mobile shop' : mode === 'register' ? 'สมัครสมาชิกใหม่' : 'ลืมรหัสผ่าน'}
+                            </h1>
+                            <p className="text-xs text-gray-500 mt-1">
+                                {mode === 'forgot' ? 'กรอกอีเมลเพื่อรับลิงก์ตั้งรหัสผ่านใหม่ทางอีเมล' : 'เชื่อมต่อฐานข้อมูล Firebase Realtime Database'}
+                            </p>
                         </div>
+
+                        {mode !== 'forgot' && (
+                            <div className="grid grid-cols-2 gap-1 bg-gray-100 p-1 rounded-xl mb-5">
+                                <button type="button" onClick={() => switchMode('login')} className={`py-2 text-sm font-bold rounded-lg transition ${mode === 'login' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}>
+                                    <i className="fas fa-sign-in-alt mr-1.5"></i>เข้าสู่ระบบ
+                                </button>
+                                <button type="button" onClick={() => switchMode('register')} className={`py-2 text-sm font-bold rounded-lg transition ${mode === 'register' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-500 hover:text-gray-800'}`}>
+                                    <i className="fas fa-user-plus mr-1.5"></i>สมัครสมาชิก
+                                </button>
+                            </div>
+                        )}
+
                         <form onSubmit={handleSubmit} className="space-y-4">
-                            {error && <div className="bg-red-50 text-red-500 p-3 rounded-xl text-sm font-medium text-center border border-red-200">{error}</div>}
+                            {error && <div className="bg-red-50 text-red-600 p-3 rounded-xl text-sm font-medium text-center border border-red-200"><i className="fas fa-exclamation-circle mr-1.5"></i>{error}</div>}
+                            {info && <div className="bg-green-50 text-green-700 p-3 rounded-xl text-sm font-medium text-center border border-green-200"><i className="fas fa-check-circle mr-1.5"></i>{info}</div>}
+
+                            {mode === 'register' && (
+                                <div>
+                                    <label className="text-xs text-gray-500">ชื่อผู้ใช้งาน (แสดงในระบบ)</label>
+                                    <input autoFocus required type="text" value={displayName} onChange={e => setDisplayName(e.target.value)} className="w-full p-3 border rounded-xl text-sm" placeholder="เช่น แอดมิน / ชื่อพนักงาน" />
+                                </div>
+                            )}
+
                             <div>
-                                <label className="text-xs text-gray-500">ชื่อผู้ใช้ (Username)</label>
-                                <input autoFocus value={username} onChange={e => setUsername(e.target.value)} className="w-full p-3 border rounded-xl text-sm" placeholder="Admin" />
+                                <label className="text-xs text-gray-500">อีเมล (Email)</label>
+                                <input autoFocus={mode !== 'register'} required type="email" value={email} onChange={e => setEmail(e.target.value)} className="w-full p-3 border rounded-xl text-sm" placeholder="admin@gpmobile.com" />
                             </div>
-                            <div>
-                                <label className="text-xs text-gray-500">รหัสผ่าน (Password)</label>
-                                <input type="password" value={password} onChange={e => setPassword(e.target.value)} className="w-full p-3 border rounded-xl text-sm" placeholder="••••••••" />
-                            </div>
-                            <button type="submit" className="w-full bg-blue-600 text-white font-bold py-3 rounded-xl hover:bg-blue-700 transition shadow-lg"><i className="fas fa-sign-in-alt mr-2"></i>เข้าสู่ระบบ</button>
+
+                            {mode !== 'forgot' && (
+                                <div>
+                                    <div className="flex justify-between items-center">
+                                        <label className="text-xs text-gray-500">รหัสผ่าน (Password)</label>
+                                        {mode === 'login' && (
+                                            <button type="button" onClick={() => switchMode('forgot')} className="text-xs text-blue-600 hover:underline font-medium">
+                                                ลืมรหัสผ่าน?
+                                            </button>
+                                        )}
+                                    </div>
+                                    <div className="relative">
+                                        <input required type={showPass ? 'text' : 'password'} value={password} onChange={e => setPassword(e.target.value)} className="w-full p-3 pr-10 border rounded-xl text-sm" placeholder={mode === 'register' ? 'อย่างน้อย 6 ตัวอักษร' : '••••••••'} />
+                                        <button type="button" onClick={() => setShowPass(!showPass)} className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-gray-600" tabIndex={-1}>
+                                            <i className={`fas ${showPass ? 'fa-eye-slash' : 'fa-eye'}`}></i>
+                                        </button>
+                                    </div>
+                                </div>
+                            )}
+
+                            {mode === 'register' && (
+                                <div>
+                                    <label className="text-xs text-gray-500">ยืนยันรหัสผ่าน (Confirm Password)</label>
+                                    <input required type={showPass ? 'text' : 'password'} value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} className="w-full p-3 border rounded-xl text-sm" placeholder="กรอกรหัสผ่านอีกครั้ง" />
+                                </div>
+                            )}
+
+                            <button type="submit" disabled={loading} className="w-full bg-blue-600 text-white font-bold py-3 rounded-xl hover:bg-blue-700 transition shadow-lg disabled:opacity-50">
+                                {loading ? (
+                                    <><i className="fas fa-spinner fa-spin mr-2"></i>กำลังดำเนินการ...</>
+                                ) : mode === 'login' ? (
+                                    <><i className="fas fa-sign-in-alt mr-2"></i>เข้าสู่ระบบ</>
+                                ) : mode === 'register' ? (
+                                    <><i className="fas fa-user-plus mr-2"></i>สมัครสมาชิก & ส่งอีเมลยืนยัน</>
+                                ) : (
+                                    <><i className="fas fa-paper-plane mr-2"></i>ส่งลิงก์รีเซ็ตรหัสผ่าน</>
+                                )}
+                            </button>
+
+                            {mode === 'forgot' && (
+                                <button type="button" onClick={() => switchMode('login')} className="w-full border border-gray-300 text-gray-700 font-bold py-2.5 rounded-xl hover:bg-gray-50 transition text-sm">
+                                    <i className="fas fa-arrow-left mr-2"></i>กลับไปหน้าเข้าสู่ระบบ
+                                </button>
+                            )}
                         </form>
+                    </div>
+                </div>
+            );
+        };
+
+        // หน้าจอรอยืนยันอีเมล (Email Verification) — ป้องกันเข้าใช้งานจนกว่าจะคลิกลิงก์ยืนยันในอีเมล
+        const VerifyEmailView = ({ email, onVerified, onLogout }) => {
+            const [checking, setChecking] = useState(false);
+            const [resending, setResending] = useState(false);
+            const [cooldown, setCooldown] = useState(0);
+            const [msg, setMsg] = useState('');
+            const [errMsg, setErrMsg] = useState('');
+
+            useEffect(() => {
+                if (cooldown <= 0) return;
+                const t = setTimeout(() => setCooldown(c => c - 1), 1000);
+                return () => clearTimeout(t);
+            }, [cooldown]);
+
+            const handleCheckVerified = async () => {
+                setChecking(true);
+                setMsg('');
+                setErrMsg('');
+                try {
+                    const user = auth.currentUser;
+                    if (!user) { onLogout(); return; }
+                    await user.reload();
+                    if (user.emailVerified) {
+                        onVerified(user);
+                    } else {
+                        setErrMsg('ยังไม่ได้ยืนยันอีเมล กรุณาเปิดอีเมลแล้วคลิกลิงก์ยืนยันก่อนกดปุ่มนี้อีกครั้ง');
+                    }
+                } catch (err) {
+                    setErrMsg(authErrorTH(err));
+                }
+                setChecking(false);
+            };
+
+            const handleResend = async () => {
+                if (cooldown > 0) return;
+                setResending(true);
+                setMsg('');
+                setErrMsg('');
+                try {
+                    const user = auth.currentUser;
+                    if (!user) { onLogout(); return; }
+                    await user.sendEmailVerification();
+                    setMsg(`ส่งอีเมลยืนยันไปที่ ${user.email} เรียบร้อยแล้ว กรุณาตรวจสอบกล่องจดหมายหรือโฟลเดอร์ Spam`);
+                    setCooldown(60);
+                } catch (err) {
+                    setErrMsg(authErrorTH(err));
+                }
+                setResending(false);
+            };
+
+            return (
+                <div className="min-h-screen bg-slate-100 flex items-center justify-center p-4">
+                    <div className="max-w-md w-full bg-white rounded-2xl shadow-xl p-8 border border-gray-100 modal-enter text-center space-y-5">
+                        <div className="w-20 h-20 bg-blue-100 text-blue-600 rounded-full flex items-center justify-center mx-auto text-3xl">
+                            <i className="fas fa-envelope-open-text"></i>
+                        </div>
+                        <div>
+                            <h1 className="text-2xl font-bold text-gray-800">กรุณายืนยันอีเมลของคุณ</h1>
+                            <p className="text-sm text-gray-600 mt-2">
+                                ระบบได้ส่งลิงก์ยืนยันไปที่<br />
+                                <span className="font-bold text-blue-700 break-all">{email || auth.currentUser?.email}</span>
+                            </p>
+                            <p className="text-xs text-gray-500 mt-2">
+                                กรุณาเปิดกล่องจดหมาย (หากไม่พบให้ดูในโฟลเดอร์ <b>Spam / จดหมายขยะ</b>) แล้วคลิกลิงก์ยืนยัน จากนั้นกลับมาแตะปุ่มด้านล่าง
+                            </p>
+                        </div>
+
+                        {msg && <div className="bg-green-50 text-green-700 p-3 rounded-xl text-xs font-medium border border-green-200"><i className="fas fa-check-circle mr-1.5"></i>{msg}</div>}
+                        {errMsg && <div className="bg-red-50 text-red-600 p-3 rounded-xl text-xs font-medium border border-red-200"><i className="fas fa-exclamation-circle mr-1.5"></i>{errMsg}</div>}
+
+                        <div className="space-y-2.5 pt-1">
+                            <button type="button" onClick={handleCheckVerified} disabled={checking} className="w-full bg-blue-600 text-white font-bold py-3 rounded-xl hover:bg-blue-700 transition shadow-md disabled:opacity-50">
+                                {checking ? <><i className="fas fa-spinner fa-spin mr-2"></i>กำลังตรวจสอบสถานะ...</> : <><i className="fas fa-check-double mr-2"></i>ฉันยืนยันอีเมลแล้ว (เข้าสู่ระบบ)</>}
+                            </button>
+                            <button type="button" onClick={handleResend} disabled={resending || cooldown > 0} className="w-full bg-blue-50 text-blue-700 font-bold py-2.5 rounded-xl hover:bg-blue-100 transition text-sm border border-blue-200 disabled:opacity-50">
+                                {resending ? <><i className="fas fa-spinner fa-spin mr-2"></i>กำลังส่งอีเมล...</> : cooldown > 0 ? `ส่งอีเมลยืนยันอีกครั้ง (${cooldown} วินาที)` : <><i className="fas fa-paper-plane mr-2"></i>ส่งอีเมลยืนยันอีกครั้ง</>}
+                            </button>
+                            <button type="button" onClick={onLogout} className="w-full border border-gray-300 text-gray-600 font-bold py-2.5 rounded-xl hover:bg-gray-50 transition text-sm">
+                                <i className="fas fa-sign-out-alt mr-2"></i>ออกจากระบบ / เปลี่ยนบัญชี
+                            </button>
+                        </div>
                     </div>
                 </div>
             );
@@ -2638,6 +2912,7 @@ body.gx-crystal::after { opacity: 1; }
                                             <span className="text-xs text-gray-500">ราคา: ฿</span>
                                             <input
                                                 type="number"
+                                                min="0"
                                                 value={item.price}
                                                 onChange={e => updateCartPrice(item.id, e.target.value)}
                                                 className="w-20 border rounded-lg px-2 py-1 text-xs font-bold text-blue-700 bg-white"
@@ -2701,9 +2976,13 @@ body.gx-crystal::after { opacity: 1; }
             const [printConfig, setPrintConfig] = useState(null);
             const [taxConfig, setTaxConfig] = useState(loadTaxConfig);
             const [showTaxModal, setShowTaxModal] = useState(false);
+            const [verifyEmailAddr, setVerifyEmailAddr] = useState('');
             const handleSaveTaxConfig = (nextCfg) => {
                 setTaxConfig(nextCfg);
                 saveTaxConfig(nextCfg);
+                if (authState === 'authenticated' || authState === 'intro') {
+                    rtdb.ref('settings/taxConfig').set(nextCfg).catch(() => {});
+                }
                 showToast('บันทึกการตั้งค่าข้อมูลร้านและภาษีแล้ว');
             };
 
@@ -2716,112 +2995,116 @@ body.gx-crystal::after { opacity: 1; }
             const [isSyncing, setIsSyncing] = useState(false);
             const [dataLoaded, setDataLoaded] = useState(false);
 
-            // ===== ระบบบันทึก/ดึงข้อมูล Google Sheets (แบบกันข้อมูลหาย) =====
-            // ใช้โปรโตคอลเดิมกับ Apps Script (GET ดึงทั้งก้อน / POST ส่งทั้งก้อน) แต่เพิ่ม: สถานะการบันทึก, ลองใหม่อัตโนมัติ,
-            // เก็บสำเนาที่ยังไม่ได้บันทึกไว้ในเครื่อง (กู้คืนได้หลังรีเฟรช), เตือนก่อนปิดหน้า, และดึงข้อมูลล่าสุดเมื่อกลับมาเปิดหน้า
+            // ===== ระบบบันทึก/ดึงข้อมูล Firebase Realtime Database (แบบ Real-time) =====
             const [syncState, setSyncState] = useState('saved'); // saved | pending | saving | error
             const lastSyncedRef = useRef('');
             const savingRef = useRef(false);
-            const failRef = useRef(0);
             const dbRef = useRef({});
             dbRef.current = { inventory, transactions, repairs, pawns, sales };
-            const DRAFT_KEY = 'gp_unsaved_db_v1';
             const dbStr = (d) => JSON.stringify({ inventory: d.inventory, transactions: d.transactions, repairs: d.repairs, pawns: d.pawns, sales: d.sales });
             const isDirty = () => dbStr(dbRef.current) !== lastSyncedRef.current;
 
-            const handleSyncToSheet = async () => {
-                if (!dataLoaded || savingRef.current) return;
+            // ตรวจสอบสถานะการล็อกอินค้างไว้ (รีเฟรชหน้าเว็บไม่ต้องล็อกอินใหม่ และบังคับยืนยันอีเมลก่อนเข้าใช้งาน)
+            useEffect(() => {
+                const unsub = auth.onAuthStateChanged(user => {
+                    if (user) {
+                        const name = user.displayName || (user.email || 'Admin').split('@')[0];
+                        setUserName(name);
+                        if (!user.emailVerified) {
+                            setVerifyEmailAddr(user.email || '');
+                            setAuthState('verify');
+                            setDataLoaded(false);
+                        } else {
+                            setUserRole('admin');
+                            setAuthState(prev => (prev === 'login' || prev === 'verify') ? 'authenticated' : prev);
+                        }
+                    } else {
+                        setVerifyEmailAddr('');
+                        setAuthState('login');
+                        setDataLoaded(false);
+                    }
+                });
+                return () => unsub();
+            }, []);
+
+            // บันทึกข้อมูลขึ้น Firebase Realtime Database (/shopData)
+            const handleSyncToFirebase = async () => {
+                if (!dataLoaded || savingRef.current || (authState !== 'authenticated' && authState !== 'intro')) return;
                 const snapshot = dbStr(dbRef.current);
                 if (snapshot === lastSyncedRef.current) { setSyncState('saved'); return; }
                 savingRef.current = true; setIsSyncing(true); setSyncState('saving');
-                let ok = false, why = '';
                 try {
-                    const res = await fetch(SHEET_API_URL, {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'text/plain;charset=utf-8' },
-                        body: snapshot
-                    });
-                    let result = null;
-                    try { result = await res.json(); } catch (e) {}
-                    if (result && result.status === 'success') ok = true;
-                    else if (result && result.status === 'rejected') why = 'Google Sheets ไม่รับข้อมูล: ' + (result.reason || 'ไม่ทราบสาเหตุ');
-                    else why = 'บันทึกขึ้น Google Sheets ไม่สำเร็จ (ข้อมูลอาจใหญ่เกิน 50,000 ตัวอักษรต่อช่อง)';
-                } catch (error) { console.error(error); why = 'ส่งข้อมูลไม่สำเร็จ (อินเทอร์เน็ตหลุด หรือ Apps Script ผิดพลาด - ดูข้อความ error ที่เมนู "การดำเนินการ" ใน Apps Script)'; }
-                savingRef.current = false; setIsSyncing(false);
-                if (ok) {
-                    failRef.current = 0; lastSyncedRef.current = snapshot;
-                    if (!isDirty()) { try { localStorage.removeItem(DRAFT_KEY); } catch (e) {} setSyncState('saved'); showToast('สำรองข้อมูลขึ้น Google Sheets สำเร็จ!'); }
-                    else { setSyncState('pending'); setTimeout(handleSyncToSheet, 300); }
-                } else {
-                    failRef.current += 1; setSyncState('error');
-                    showToast('⚠️ ' + why + ' - ข้อมูลยังเก็บไว้ในเครื่องนี้ ระบบจะลองใหม่เอง');
-                    setTimeout(handleSyncToSheet, Math.min(60000, 8000 * failRef.current));
-                }
-            };
-
-            // silent = true: ดึงเงียบๆ เมื่อไม่มีข้อมูลค้างบันทึก (ใช้ให้เครื่องที่เปิดค้างไว้ได้ข้อมูลล่าสุด)
-            const handleSyncFromSheet = async (silent) => {
-                if (silent && (savingRef.current || isDirty())) return;
-                if (!silent) setIsSyncing(true);
-                try {
-                    const response = await fetch(SHEET_API_URL, { cache: 'no-store' });
-                    const data = await response.json();
-                    if (data && data.inventory) {
-                        const raw = { inventory: data.inventory || [], transactions: data.transactions || [], repairs: data.repairs || [], pawns: data.pawns || [], sales: data.sales || [] };
-                        const rawStr = dbStr(raw);
-                        if (silent && (savingRef.current || isDirty() || rawStr === lastSyncedRef.current)) return;
-                        lastSyncedRef.current = rawStr;
-                        let src = raw;
-                        if (!silent) {
-                            try {
-                                const d = localStorage.getItem(DRAFT_KEY);
-                                if (d && d !== rawStr && window.confirm('พบข้อมูลที่ยังไม่ได้บันทึกขึ้น Google Sheets จากครั้งก่อนในเครื่องนี้ (เช่น รูปสินค้าที่เพิ่งใส่)\n\nตกลง = กู้คืนและบันทึกขึ้น Sheets\nยกเลิก = ใช้ข้อมูลจาก Sheets')) {
-                                    const dd = JSON.parse(d);
-                                    src = { inventory: dd.inventory || [], transactions: dd.transactions || [], repairs: dd.repairs || [], pawns: dd.pawns || [], sales: dd.sales || [] };
-                                } else if (d) { localStorage.removeItem(DRAFT_KEY); }
-                            } catch (e) {}
-                        }
-                        setInventory(dedupeIds(src.inventory));
-                        setTransactions(src.transactions);
-                        setRepairs(src.repairs);
-                        setPawns(src.pawns);
-                        setSales(src.sales);
-                        if (!silent) showToast('ดึงข้อมูลจาก Google Sheets สำเร็จ!');
-                        setDataLoaded(true);
-                    } else if (data && Object.keys(data).length === 0) {
-                        lastSyncedRef.current = dbStr({ inventory: [], transactions: [], repairs: [], pawns: [], sales: [] });
-                        if (!silent) showToast('ชีตยังว่างเปล่า เริ่มต้นใช้งานระบบใหม่');
-                        setDataLoaded(true);
-                    } else if (!silent) {
-                        alert('⚠️ ข้อมูลในชีตผิดรูปแบบ ระบบจึงหยุดบันทึกอัตโนมัติเพื่อป้องกันข้อมูลเสียหาย\nโปรดแจ้งผู้ดูแลระบบก่อนใช้งานต่อ');
-                    }
+                    await rtdb.ref('shopData').set(JSON.parse(snapshot));
+                    lastSyncedRef.current = snapshot;
+                    setSyncState('saved');
                 } catch (error) {
-                    console.error(error);
-                    if (!silent) alert('⚠️ ดึงข้อมูลจาก Google Sheets ไม่สำเร็จ ระบบจึงหยุดบันทึกอัตโนมัติเพื่อป้องกันข้อมูลถูกเขียนทับ\nลองรีเฟรชหน้านี้อีกครั้ง');
+                    console.error('Firebase Save Error:', error);
+                    setSyncState('error');
+                    showToast('⚠️ บันทึกลง Firebase ไม่สำเร็จ: ' + (error?.message || 'ตรวจ Rules/อินเทอร์เน็ต'));
                 }
-                if (!silent) setIsSyncing(false);
+                savingRef.current = false; setIsSyncing(false);
             };
 
+            // ดึงข้อมูลแบบ Real-time หลังล็อกอินและยืนยันอีเมลแล้วเท่านั้น (เปิดพร้อมกันหลายเครื่องข้อมูลอัปเดตตรงกันทันที)
             useEffect(() => {
-                handleSyncFromSheet(false);
-            }, []);
+                if (authState !== 'authenticated' && authState !== 'intro') return;
+                setIsSyncing(true);
+                const ref = rtdb.ref('shopData');
+                const taxRef = rtdb.ref('settings/taxConfig');
 
+                const onTaxVal = (snap) => {
+                    const val = snap.val();
+                    if (val) { setTaxConfig(prev => ({ ...prev, ...val })); saveTaxConfig(val); }
+                };
+                taxRef.on('value', onTaxVal);
+
+                const onVal = (snap) => {
+                    if (savingRef.current) return;
+                    const data = snap.val() || {};
+                    const raw = {
+                        inventory: Array.isArray(data.inventory) ? data.inventory : Object.values(data.inventory || {}),
+                        transactions: Array.isArray(data.transactions) ? data.transactions : Object.values(data.transactions || {}),
+                        repairs: Array.isArray(data.repairs) ? data.repairs : Object.values(data.repairs || {}),
+                        pawns: Array.isArray(data.pawns) ? data.pawns : Object.values(data.pawns || {}),
+                        sales: Array.isArray(data.sales) ? data.sales : Object.values(data.sales || {})
+                    };
+                    const rawStr = dbStr(raw);
+                    if (rawStr !== lastSyncedRef.current) {
+                        lastSyncedRef.current = rawStr;
+                        setInventory(dedupeIds(raw.inventory));
+                        setTransactions(raw.transactions);
+                        setRepairs(raw.repairs);
+                        setPawns(raw.pawns);
+                        setSales(raw.sales);
+                    }
+                    setDataLoaded(true);
+                    setIsSyncing(false);
+                    setSyncState('saved');
+                };
+                const onErr = (err) => {
+                    console.error('Firebase Read Error:', err);
+                    setIsSyncing(false);
+                    setSyncState('error');
+                    alert('⚠️ อ่านข้อมูลจาก Firebase ไม่สำเร็จ (' + (err?.message || 'Permission denied') + ')\nกรุณาตรวจสอบ Rules ของ Realtime Database');
+                };
+                ref.on('value', onVal, onErr);
+                return () => { ref.off('value', onVal); taxRef.off('value', onTaxVal); };
+            }, [authState]);
+
+            // บันทึกอัตโนมัติเมื่อข้อมูลเปลี่ยน (รอ 800ms)
             useEffect(() => {
                 if (!dataLoaded || !isDirty()) return;
-                setSyncState(s => (s === 'saving' || s === 'error') ? s : 'pending');
-                try { localStorage.setItem(DRAFT_KEY, dbStr(dbRef.current)); } catch (e) {}
-                const t = setTimeout(() => { handleSyncToSheet(); }, 1500);
+                setSyncState('pending');
+                const t = setTimeout(() => { handleSyncToFirebase(); }, 800);
                 return () => clearTimeout(t);
             }, [inventory, transactions, repairs, pawns, sales, dataLoaded]);
 
+            // เตือนก่อนปิดหน้าเว็บถ้ายังมีข้อมูลค้างบันทึก
             useEffect(() => {
                 if (!dataLoaded) return;
-                const pull = () => { if (document.visibilityState === 'visible') handleSyncFromSheet(true); };
                 const warn = (e) => { if (isDirty()) { e.preventDefault(); e.returnValue = ''; } };
-                document.addEventListener('visibilitychange', pull);
                 window.addEventListener('beforeunload', warn);
-                const iv = setInterval(pull, 120000);
-                return () => { document.removeEventListener('visibilitychange', pull); window.removeEventListener('beforeunload', warn); clearInterval(iv); };
+                return () => window.removeEventListener('beforeunload', warn);
             }, [dataLoaded]);
 
             // กวาดเครื่องมือ1/เครื่องมือ2 ที่ขายหมดแล้ว (qty 0): ลบออกจากสต็อกและหน้า POS พร้อมลบรูป
@@ -2865,7 +3148,25 @@ body.gx-crystal::after { opacity: 1; }
                 setTimeout(() => window.print(), 300);
             };
 
-            if (authState === 'login') return <LoginView onLogin={(role, name) => { setUserRole(role); setUserName(name || ''); setActiveTab('dashboard'); setAuthState('intro'); }} />;
+            if (authState === 'login') return (
+                <LoginView
+                    onLogin={(role, name) => { setUserRole(role); setUserName(name || ''); setActiveTab('dashboard'); setAuthState('intro'); }}
+                    onNeedVerify={(user) => { setVerifyEmailAddr(user?.email || ''); setAuthState('verify'); }}
+                />
+            );
+            if (authState === 'verify') return (
+                <VerifyEmailView
+                    email={verifyEmailAddr}
+                    onVerified={(user) => {
+                        const name = user.displayName || (user.email || 'Admin').split('@')[0];
+                        setUserRole('admin');
+                        setUserName(name);
+                        setActiveTab('dashboard');
+                        setAuthState('intro');
+                    }}
+                    onLogout={() => { auth.signOut(); setVerifyEmailAddr(''); setAuthState('login'); setUserRole(''); setUserName(''); }}
+                />
+            );
             // เล่นอนิเมชั่นทุกครั้งที่เข้าสู่ระบบ ก่อนเข้าหน้าหลัก
             if (authState === 'intro') return <IntroView onDone={() => setAuthState('authenticated')} />;
 
@@ -3253,8 +3554,8 @@ body.gx-crystal::after { opacity: 1; }
                                     <div className="w-8 h-8 bg-slate-800 rounded-full flex items-center justify-center mr-3"><i className="fas fa-user"></i></div>
                                     <div><p className="font-bold capitalize text-white">{userName || userRole}</p><p className="text-xs opacity-70">ออนไลน์</p></div>
                                 </div>
-                                <button onClick={() => { if (syncState !== 'saving') handleSyncToSheet(); }} className={`w-full flex items-center px-3 py-2 mb-2 rounded-xl text-xs font-bold ${syncState === 'saved' ? 'bg-emerald-500/10 text-emerald-300' : syncState === 'error' ? 'bg-red-500/20 text-red-300' : 'bg-amber-500/10 text-amber-300'}`}><i className={`fas ${syncState === 'saved' ? 'fa-cloud-arrow-up' : syncState === 'error' ? 'fa-triangle-exclamation' : 'fa-spinner fa-spin'} mr-2`}></i>{syncState === 'saved' ? 'บันทึกลง Sheets แล้ว' : syncState === 'saving' ? 'กำลังบันทึก...' : syncState === 'error' ? 'บันทึกไม่สำเร็จ - แตะเพื่อลองใหม่' : 'รอบันทึก...'}</button>
-                                <button onClick={() => {setAuthState('login'); setUserRole(''); setUserName('');}} className="w-full flex items-center px-4 py-2.5 text-red-400 hover:bg-red-500/10 rounded-xl transition text-sm font-medium">
+                                <button onClick={() => { if (syncState !== 'saving') handleSyncToFirebase(); }} className={`w-full flex items-center px-3 py-2 mb-2 rounded-xl text-xs font-bold ${syncState === 'saved' ? 'bg-emerald-500/10 text-emerald-300' : syncState === 'error' ? 'bg-red-500/20 text-red-300' : 'bg-amber-500/10 text-amber-300'}`}><i className={`fas ${syncState === 'saved' ? 'fa-fire' : syncState === 'error' ? 'fa-triangle-exclamation' : 'fa-spinner fa-spin'} mr-2`}></i>{syncState === 'saved' ? 'เชื่อมต่อ Firebase แล้ว' : syncState === 'saving' ? 'กำลังบันทึก...' : syncState === 'error' ? 'บันทึกไม่สำเร็จ - แตะลองใหม่' : 'รอบันทึก...'}</button>
+                                <button onClick={() => { auth.signOut(); setAuthState('login'); setUserRole(''); setUserName(''); }} className="w-full flex items-center px-4 py-2.5 text-red-400 hover:bg-red-500/10 rounded-xl transition text-sm font-medium">
                                     <i className="fas fa-sign-out-alt mr-3"></i> ออกจากระบบ
                                 </button>
                             </div>
