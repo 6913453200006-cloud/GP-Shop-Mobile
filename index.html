@@ -778,12 +778,23 @@ body.gx-crystal::after { opacity: 1; }
                     let profit = hasProfit ? (Number(t.profit) || 0) : null;
                     let cost = hasCost ? (Number(t.cost) || 0) : null;
 
-                    // รองรับข้อมูลเก่าใน Google Sheets ที่ยังไม่ได้บันทึกช่อง cost / profit
+                    // รองรับข้อมูลเก่าและรายการขายที่เพิ่มเองด้วยมือ โดยปรับต้นทุน/กำไรให้สอดคล้องกันเสมอ
                     if (kind === 'pawn_renew') {
                         if (profit === null) profit = inc;
                         if (cost === null) cost = 0;
-                    } else if ((kind === 'sale' || kind === 'repair') && cost === null && profit !== null) {
-                        cost = Math.max(0, round2((inc - vat) - profit));
+                    } else if (kind === 'sale' || kind === 'repair') {
+                        if (cost === null && profit !== null) {
+                            cost = Math.max(0, round2((inc - vat) - profit));
+                        }
+                        if (cost !== null) {
+                            profit = round2((inc - vat) - cost);
+                        }
+                    } else if (kind === 'other_inc') {
+                        if (cost === null && profit !== null) {
+                            cost = Math.max(0, round2((inc - vat) - profit));
+                        } else if (cost !== null && profit === null) {
+                            profit = round2((inc - vat) - cost);
+                        }
                     } else if (kind === 'stock_buy' && cost === null) {
                         cost = exp;
                     } else if (kind === 'pawn_out' && cost === null) {
@@ -855,6 +866,49 @@ body.gx-crystal::after { opacity: 1; }
                 pawnOutExpense: round2(pawnOutExpense),
                 trueNetProfit,
                 totalRowProfit: round2(totalRowProfit)
+            };
+        };
+
+        // ตรวจสอบว่าเป็นรายการขายสินค้าหรือไม่ (นับทั้งขายผ่าน POS และรายการขายที่เพิ่มเองในบัญชี)
+        // ไม่รวมสินค้าในคลัง (stock_buy) และไม่รวมรายการจำนำทุกชนิด (pawn_out / pawn_renew / pawn_redeem)
+        const isSaleRow = (r) => {
+            if (!r) return false;
+            if (r.kind === 'sale') return true;
+            if (r.kind === 'other_inc') {
+                const hasProf = r.profit !== null && r.profit !== undefined && r.profit !== '';
+                const hasCost = r.cost !== null && r.cost !== undefined && r.cost !== '';
+                return hasProf || hasCost || String(r.detail || '').includes('ขาย');
+            }
+            return false;
+        };
+
+        // สรุปยอดเฉพาะส่วนที่ขายสินค้า (POS + รายการขายที่เพิ่มเอง) — ไม่นำสต็อกคลังและรายการจำนำมาหักหรือปนกับกำไรขาย
+        // ใช้สูตรเดียวกันทั้งหน้าภาพรวม (Dashboard), การ์ดด้านบนหน้าบัญชี และยอดรวมท้ายตารางบัญชี เพื่อให้ตรงกัน 100%
+        const summarizeSalesOnly = (rows) => {
+            let count = 0, salesTotal = 0, salesVat = 0, salesBase = 0, salesCost = 0, salesProfit = 0;
+            rows.forEach(r => {
+                if (!isSaleRow(r)) return;
+                count += 1;
+                const inc = Number(r.inc) || 0;
+                const vat = Number(r.vat) || 0;
+                const base = round2(inc - vat);
+                const cost = Number(r.cost) || 0;
+                const prof = (r.profit !== null && r.profit !== undefined)
+                    ? Number(r.profit)
+                    : (r.cost !== null && r.cost !== undefined ? round2(base - cost) : 0);
+                salesTotal += inc;
+                salesVat += vat;
+                salesBase += base;
+                salesCost += cost;
+                salesProfit += prof;
+            });
+            return {
+                count,
+                salesTotal: round2(salesTotal),
+                salesVat: round2(salesVat),
+                salesBase: round2(salesBase),
+                salesCost: round2(salesCost),
+                salesProfit: round2(salesProfit)
             };
         };
 
@@ -1268,36 +1322,41 @@ body.gx-crystal::after { opacity: 1; }
             const [calYear, setCalYear] = useState(new Date().getFullYear());
             const [selectedDay, setSelectedDay] = useState(null); // วันที่ที่กดดูรายละเอียด (yyyy-MM-dd)
 
-            const currentMonth = new Date().getMonth();
-            const currentYear = new Date().getFullYear();
+            const [clockNow, setClockNow] = useState(() => new Date());
+            // ตรวจสอบการขึ้นเดือนใหม่อัตโนมัติ (เมื่อเข้าสู่วันที่ 1 ของเดือนใหม่จะรีเซ็ตหน้าสถานะเริ่มรอบเดือนใหม่ทันที)
+            useEffect(() => {
+                const iv = setInterval(() => {
+                    const n = new Date();
+                    setClockNow(prev => (prev.getMonth() !== n.getMonth() || prev.getFullYear() !== n.getFullYear() || prev.getDate() !== n.getDate()) ? n : prev);
+                }, 60000);
+                return () => clearInterval(iv);
+            }, []);
+
+            const currentMonth = clockNow.getMonth();
+            const currentYear = clockNow.getFullYear();
 
             // คำนวณมูลค่าต่างๆ
             const totalInventoryValue = inventory.reduce((sum, item) => sum + (item.cost * item.qty), 0);
             const totalPawnValue = pawns.reduce((sum, p) => ['อยู่ในระหว่างจำนำ', 'อยู่ในระหว่างหลุดจำนำ'].includes(p.status) ? sum + p.principal : sum, 0);
             const totalRepairCost = repairs.reduce((sum, r) => sum + (r.cost || 0), 0);
             
-            // เปลี่ยนจากรายจ่ายต่อเดือนเป็น "ต้นทุนภายในร้าน"
+            // ต้นทุนภายในร้าน
             const internalStoreCost = totalInventoryValue + totalPawnValue + totalRepairCost;
-
             const totalRepairValue = repairs.reduce((sum, r) => sum + (r.price || 0), 0);
-            const currentMonthSales = sales
-                .filter(s => {
-                    const d = s.date ? new Date(s.date) : new Date();
-                    return d.getMonth() === currentMonth && d.getFullYear() === currentYear;
-                })
-                .reduce((sum, sale) => sum + sale.total, 0);
-            
+
+            // ใช้ข้อมูลชุดเดียวกับหน้าสมุดบัญชี (เฉพาะส่วนที่ขายสินค้า POS — ไม่รวมจำนำหรือรายการอื่นๆ)
             const ledger = buildLedger(transactions);
             const monthRows = ledger.filter(r => r._d.getMonth() === currentMonth && r._d.getFullYear() === currentYear);
-            const pnl = summarizePnL(monthRows);
-            const todayIncome = ledger.filter(r => dayKey(r._d) === dayKey(new Date())).reduce((s, r) => s + r.inc, 0);
+            const todayRows = ledger.filter(r => dayKey(r._d) === dayKey(clockNow));
+            const salesOnly = summarizeSalesOnly(monthRows);
+            const todaySales = summarizeSalesOnly(todayRows);
+            const currentMonthSales = salesOnly.salesTotal;
 
             const bookCards = [
-                { label: 'วันนี้ขายได้', val: todayIncome, color: 'text-green-600', bg: 'bg-green-50' },
-                { label: 'ต้นทุนภายในร้านรวม', val: internalStoreCost, color: 'text-amber-600', bg: 'bg-amber-50' },
-                { label: 'รายรับเดือนนี้', val: pnl.totalIncome, color: 'text-green-600', bg: 'bg-green-50' },
-                { label: 'กระแสเงินสด (รับ − จ่าย)', val: pnl.netCashFlow, color: 'text-blue-600', bg: 'bg-blue-50' },
-                { label: 'กำไรสุทธิจริงเดือนนี้ (หักทุน)', val: pnl.trueNetProfit, color: pnl.trueNetProfit >= 0 ? 'text-purple-600' : 'text-red-600', bg: 'bg-purple-50' },
+                { label: 'วันนี้ขายได้ (เฉพาะขาย)', val: todaySales.salesTotal, color: 'text-emerald-600', bg: 'bg-emerald-50', sub: `${todaySales.count} รายการวันนี้` },
+                { label: 'ยอดขายเดือนนี้ (เฉพาะขาย)', val: salesOnly.salesTotal, color: 'text-green-600', bg: 'bg-green-50', sub: salesOnly.salesVat > 0 ? `ก่อน VAT ฿${fmtCompact(salesOnly.salesBase)} · VAT ฿${fmtCompact(salesOnly.salesVat)}` : `${salesOnly.count} รายการในเดือนนี้` },
+                { label: 'ทุนสินค้าที่ขายเดือนนี้', val: salesOnly.salesCost, color: 'text-amber-600', bg: 'bg-amber-50', sub: 'ต้นทุนเฉพาะสินค้าที่ขายออก' },
+                { label: 'กำไรจากการขายเดือนนี้', val: salesOnly.salesProfit, color: salesOnly.salesProfit >= 0 ? 'text-purple-600' : 'text-red-600', bg: 'bg-purple-50', sub: salesOnly.salesVat > 0 ? 'ยอดขายก่อน VAT − ทุน' : 'ยอดขาย − ทุน (ไม่รวมจำนำ/อื่นๆ)' },
             ];
 
             const pendingPawns = pawns.filter(p => ['อยู่ในระหว่างจำนำ', 'อยู่ในระหว่างหลุดจำนำ'].includes(p.status)).length;
@@ -1370,15 +1429,21 @@ body.gx-crystal::after { opacity: 1; }
                             </div>
 
                             <div className="bg-white rounded-2xl shadow-sm border border-gray-100 p-6">
-                                <div className="flex items-center justify-between mb-4">
-                                    <h3 className="font-bold text-gray-800"><i className="fas fa-book text-blue-600 mr-2"></i>สรุปจากสมุดบัญชี เดือน{TH_MONTHS[currentMonth]} {currentYear}</h3>
-                                    <span className="text-xs text-gray-400">{monthRows.length} รายการ</span>
+                                <div className="flex flex-wrap items-center justify-between gap-2 mb-4">
+                                    <div>
+                                        <h3 className="font-bold text-gray-800"><i className="fas fa-cash-register text-blue-600 mr-2"></i>สรุปยอดขาย / ทุน / กำไร ประจำเดือน{TH_MONTHS[currentMonth]} {currentYear + 543}</h3>
+                                        <p className="text-xs text-gray-500 mt-0.5">เฉพาะส่วนที่ขายสินค้า (ไม่รวมรายการจำนำ งานซ่อม หรือรายการอื่นๆ) · เริ่มรอบใหม่ทุกวันที่ 1 ของเดือน</p>
+                                    </div>
+                                    <span className="text-xs font-bold px-3 py-1 rounded-full bg-blue-50 text-blue-700 border border-blue-200">
+                                        {salesOnly.count === 0 ? 'เริ่มรอบเดือนใหม่ (0 รายการขาย)' : `${salesOnly.count} รายการขาย`}
+                                    </span>
                                 </div>
-                                <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
+                                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
                                     {bookCards.map(c => (
-                                        <div key={c.label} className={`${c.bg} rounded-xl p-4 transition hover:scale-105 duration-200`}>
+                                        <div key={c.label} className={`${c.bg} rounded-xl p-4 transition hover:scale-[1.02] duration-200 border border-white/60`}>
                                             <p className="text-xs text-gray-500 font-medium mb-1">{c.label}</p>
-                                            <h4 className={`text-xl font-bold ${c.color}`}>฿{c.val.toLocaleString()}</h4>
+                                            <h4 className={`text-2xl font-extrabold ${c.color}`}>฿{fmtCompact(c.val)}</h4>
+                                            {c.sub && <p className="text-[11px] text-gray-500 mt-1 truncate" title={c.sub}>{c.sub}</p>}
                                         </div>
                                     ))}
                                 </div>
@@ -1387,8 +1452,9 @@ body.gx-crystal::after { opacity: 1; }
                             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6">
                                 <div className="bg-white p-6 rounded-2xl shadow-sm border border-gray-100 flex items-center justify-between">
                                     <div>
-                                        <p className="text-sm text-gray-500 font-medium mb-1">ยอดขายเดือนนี้</p>
-                                        <h3 className="text-2xl font-bold text-gray-800">฿{currentMonthSales.toLocaleString()}</h3>
+                                        <p className="text-sm text-gray-500 font-medium mb-1">ยอดขายเดือนนี้ (เฉพาะขาย)</p>
+                                        <h3 className="text-2xl font-bold text-gray-800">฿{fmtCompact(currentMonthSales)}</h3>
+                                        <p className="text-xs text-purple-600 font-semibold mt-1">กำไร: ฿{fmtCompact(salesOnly.salesProfit)}</p>
                                     </div>
                                     <div className="w-12 h-12 bg-green-100 text-green-600 rounded-xl flex items-center justify-center">
                                         <i className="fas fa-wallet text-2xl"></i>
@@ -2364,11 +2430,28 @@ body.gx-crystal::after { opacity: 1; }
 
         // --- 3.6 สมุดบัญชีรายรับ-รายจ่าย (Ledger + P&L + ทุน-ขาย-กำไร) ---
         const TransactionTab = ({ transactions, setTransactions, onPrint, showToast, inventory, sales, taxConfig, onOpenTaxSettings }) => {
-            const now = new Date();
-            const [selectedMonth, setSelectedMonth] = useState(now.getMonth());
-            const [selectedYear, setSelectedYear] = useState(now.getFullYear());
-            const [ledgerTab, setLedgerTab] = useState('all'); // 'all', 'sales', 'pawns', 'stock'
-            const [showPnL, setShowPnL] = useState(true);
+            const [clockNow, setClockNow] = useState(() => new Date());
+            const [selectedMonth, setSelectedMonth] = useState(() => new Date().getMonth());
+            const [selectedYear, setSelectedYear] = useState(() => new Date().getFullYear());
+            const [ledgerTab, setLedgerTab] = useState('pos_only'); // 'pos_only', 'all', 'sales', 'pawns', 'stock'
+            const [showPnL, setShowPnL] = useState(false);
+
+            // เมื่อเข้าสู่เดือนใหม่ ให้อัปเดตไปเริ่มหน้าสถานะของเดือนใหม่อัตโนมัติ
+            useEffect(() => {
+                const iv = setInterval(() => {
+                    const n = new Date();
+                    setClockNow(prev => {
+                        if (prev.getMonth() !== n.getMonth() || prev.getFullYear() !== n.getFullYear()) {
+                            setSelectedMonth(n.getMonth());
+                            setSelectedYear(n.getFullYear());
+                            return n;
+                        }
+                        return prev.getDate() !== n.getDate() ? n : prev;
+                    });
+                }, 60000);
+                return () => clearInterval(iv);
+            }, []);
+            const now = clockNow;
 
             const [editIdx, setEditIdx] = useState(null);
             const [draft, setDraft] = useState({});
@@ -2390,9 +2473,13 @@ body.gx-crystal::after { opacity: 1; }
             const ledger = buildLedger(transactions);
             const monthRows = ledger.filter(r => r._d.getMonth() === selectedMonth && r._d.getFullYear() === selectedYear);
             const pnl = summarizePnL(monthRows);
+            const salesOnly = summarizeSalesOnly(monthRows);
+            const todaySales = summarizeSalesOnly(ledger.filter(r => dayKey(r._d) === dayKey(now)));
 
             const filteredRows = useMemo(() => {
-                if (ledgerTab === 'sales') {
+                if (ledgerTab === 'pos_only') {
+                    return monthRows.filter(r => isSaleRow(r));
+                } else if (ledgerTab === 'sales') {
                     return monthRows.filter(r => r.kind === 'sale' || r.kind === 'repair' || r.kind === 'other_inc' || r.kind === 'other_exp');
                 } else if (ledgerTab === 'pawns') {
                     return monthRows.filter(r => r.kind === 'pawn_out' || r.kind === 'pawn_renew' || r.kind === 'pawn_redeem');
@@ -2402,9 +2489,18 @@ body.gx-crystal::after { opacity: 1; }
                 return monthRows;
             }, [monthRows, ledgerTab]);
 
+            const isPawnTab = ledgerTab === 'pawns';
+            const rowCostForView = (r) => {
+                if (isPawnTab) return r.kind === 'pawn_redeem' && r.cost ? Number(r.cost) : 0;
+                return (isSaleRow(r) || r.kind === 'repair') && r.cost ? Number(r.cost) : 0;
+            };
+            const rowProfitForView = (r) => {
+                if (isPawnTab) return (r.kind === 'pawn_renew' || r.kind === 'pawn_redeem') && r.profit !== null ? Number(r.profit) : 0;
+                return isSaleRow(r) && r.profit !== null ? Number(r.profit) : 0;
+            };
             const fPnl = summarizePnL(filteredRows);
-            const fTotalCost = round2(filteredRows.reduce((s, r) => s + ((r.kind === 'sale' || r.kind === 'repair' || r.kind === 'pawn_redeem') && r.cost ? r.cost : 0), 0));
-            const todayIncome = ledger.filter(r => dayKey(r._d) === dayKey(now)).reduce((s, r) => s + r.inc, 0);
+            const fTotalCost = round2(filteredRows.reduce((s, r) => s + rowCostForView(r), 0));
+            const fTotalProfit = round2(filteredRows.reduce((s, r) => s + rowProfitForView(r), 0));
 
             const days = [];
             filteredRows.forEach(r => {
@@ -2435,7 +2531,10 @@ body.gx-crystal::after { opacity: 1; }
                 const nd = setDate(draft.date, r._d);
                 const costVal = draft.cost !== '' ? (parseFloat(draft.cost) || 0) : null;
                 const vatVal = draft.vat !== '' ? (parseFloat(draft.vat) || 0) : 0;
-                const profitVal = draft.profit !== '' ? (parseFloat(draft.profit) || 0) : (inc > 0 && costVal !== null ? round2(inc - vatVal - costVal) : null);
+                const isSaleOrRepair = r.kind === 'sale' || r.kind === 'repair';
+                const profitVal = (isSaleOrRepair && costVal !== null && exp === 0)
+                    ? round2(inc - vatVal - costVal)
+                    : (draft.profit !== '' ? (parseFloat(draft.profit) || 0) : (inc > 0 && costVal !== null ? round2(inc - vatVal - costVal) : null));
                 setTransactions(prev => prev.map((t, i) => i === r._i ? {
                     ...t,
                     date: nd.toLocaleString('th-TH'),
@@ -2450,7 +2549,7 @@ body.gx-crystal::after { opacity: 1; }
                     profit: profitVal
                 } : t));
                 setEditIdx(null);
-                showToast('บันทึกการแก้ไขแล้ว');
+                showToast('บันทึกการแก้ไขและคำนวณกำไรใหม่แล้ว');
             };
 
             const removeRow = (r) => {
@@ -2491,15 +2590,15 @@ body.gx-crystal::after { opacity: 1; }
                 pnl,
                 filteredPnl: fPnl,
                 transactions: filteredRows.map(r => ({ ...r, _sku: skuOf(r) })),
-                tabLabel: ({ all: 'รวมทุกรายการ', sales: 'ขายหน้าร้าน / ซ่อม / ค่าใช้จ่ายดำเนินงาน', pawns: 'รับจำนำ / ไถ่ถอน', stock: 'ซื้อสินค้าเข้าสต็อก' })[ledgerTab] || ''
+                tabLabel: ({ pos_only: 'เฉพาะขายสินค้า (POS)', all: 'รวมทุกรายการ', sales: 'ขายหน้าร้าน / ซ่อม / ค่าใช้จ่ายดำเนินงาน', pawns: 'รับจำนำ / ไถ่ถอน', stock: 'ซื้อสินค้าเข้าสต็อก' })[ledgerTab] || ''
             });
 
+            const isCurrentMonth = selectedMonth === now.getMonth() && selectedYear === now.getFullYear();
             const cards = [
-                { label: 'วันนี้ขายได้', val: todayIncome, c: 'text-green-600', b: 'border-green-100', sub: '' },
-                { label: `รายรับรวมเดือน${TH_MONTHS[selectedMonth]}`, val: pnl.totalIncome, c: 'text-green-600', b: 'border-green-100', sub: pnl.totalVatOut > 0 ? `มี VAT ขาย ฿${fmtCompact(pnl.totalVatOut)}` : '' },
-                { label: 'รายจ่ายรวม (เงินสดออก)', val: pnl.totalExpense, c: 'text-red-600', b: 'border-red-100', sub: `ซื้อสต็อก ฿${fmtCompact(pnl.stockBuyExpense)} · จำนำ ฿${fmtCompact(pnl.pawnOutExpense)}` },
-                { label: 'กระแสเงินสด (รับ − จ่าย)', val: pnl.netCashFlow, c: 'text-blue-600', b: 'border-blue-100', sub: 'เงินสดคงเหลือเฉพาะเดือนนี้' },
-                { label: 'กำไรสุทธิจริง (ทางบัญชี)', val: pnl.trueNetProfit, c: pnl.trueNetProfit >= 0 ? 'text-purple-600' : 'text-red-600', b: 'border-purple-200', sub: `ขาย/ซ่อม ฿${fmtCompact(pnl.grossProfit)} + ดอกเบี้ย ฿${fmtCompact(pnl.pawnInterest)}` },
+                { label: 'วันนี้ขายได้ (เฉพาะขาย)', val: todaySales.salesTotal, c: 'text-emerald-600', b: 'border-emerald-200', sub: `${todaySales.count} รายการวันนี้` },
+                { label: `ยอดขายเดือน${TH_MONTHS[selectedMonth]} (เฉพาะขาย)`, val: salesOnly.salesTotal, c: 'text-green-600', b: 'border-green-200', sub: salesOnly.salesVat > 0 ? `ก่อน VAT ฿${fmtCompact(salesOnly.salesBase)} · VAT ฿${fmtCompact(salesOnly.salesVat)}` : `${salesOnly.count} รายการขาย` },
+                { label: `ทุนสินค้าที่ขายเดือน${TH_MONTHS[selectedMonth]}`, val: salesOnly.salesCost, c: 'text-amber-600', b: 'border-amber-200', sub: 'ต้นทุนเฉพาะสินค้าที่ขายออก' },
+                { label: `กำไรจากการขายเดือน${TH_MONTHS[selectedMonth]}`, val: salesOnly.salesProfit, c: salesOnly.salesProfit >= 0 ? 'text-purple-600' : 'text-red-600', b: 'border-purple-200', sub: salesOnly.salesVat > 0 ? 'ยอดขายก่อน VAT − ทุน (ไม่รวมจำนำ/อื่นๆ)' : 'ยอดขาย − ทุน (ไม่รวมจำนำ/อื่นๆ)' },
             ];
 
             return (
@@ -2522,14 +2621,30 @@ body.gx-crystal::after { opacity: 1; }
                         </div>
                     </div>
 
-                    <div className="grid grid-cols-2 lg:grid-cols-5 gap-4">
-                        {cards.map(c => (
-                            <div key={c.label} className={`bg-white p-4 rounded-2xl shadow-sm border ${c.b}`}>
-                                <p className="text-xs text-gray-500 font-medium mb-1">{c.label}</p>
-                                <h3 className={`text-xl font-bold ${c.c}`}>฿{fmtCompact(c.val)}</h3>
-                                {c.sub && <p className="text-[11px] text-gray-400 mt-1 truncate" title={c.sub}>{c.sub}</p>}
+                    {/* แถบสถานะประจำเดือน (เริ่มรอบใหม่ทุกวันที่ 1 ของเดือน — ตรงกับหน้าภาพรวม 100%) */}
+                    <div className="bg-white rounded-2xl shadow-sm border border-blue-100 p-5 space-y-4">
+                        <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex items-center gap-2">
+                                <span className="px-3 py-1 rounded-full text-xs font-bold bg-blue-600 text-white">
+                                    <i className="fas fa-calendar-check mr-1.5"></i>รอบเดือน {TH_MONTHS[selectedMonth]} {selectedYear + 543}
+                                </span>
+                                <span className="text-xs font-semibold text-gray-600">
+                                    สรุปเฉพาะส่วนที่ขายสินค้า (ไม่รวมรายการจำนำ งานซ่อม หรือรายการอื่นๆ)
+                                </span>
                             </div>
-                        ))}
+                            <span className={`text-xs font-bold px-2.5 py-1 rounded-full ${salesOnly.count === 0 ? 'bg-amber-50 text-amber-700 border border-amber-200' : 'bg-emerald-50 text-emerald-700 border border-emerald-200'}`}>
+                                {salesOnly.count === 0 ? (isCurrentMonth ? 'เริ่มรอบเดือนใหม่ · ยังไม่มียอดขาย' : 'ไม่มีรายการขายในเดือนนี้') : `ขายแล้ว ${salesOnly.count} รายการ`}
+                            </span>
+                        </div>
+                        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+                            {cards.map(c => (
+                                <div key={c.label} className={`bg-slate-50/70 p-4 rounded-2xl border ${c.b}`}>
+                                    <p className="text-xs text-gray-500 font-medium mb-1">{c.label}</p>
+                                    <h3 className={`text-2xl font-extrabold ${c.c}`}>฿{fmtCompact(c.val)}</h3>
+                                    {c.sub && <p className="text-[11px] text-gray-500 mt-1 truncate" title={c.sub}>{c.sub}</p>}
+                                </div>
+                            ))}
+                        </div>
                     </div>
 
                     {/* กล่องงบกำไรขาดทุนทางบัญชี (P&L) ประจำเดือน */}
@@ -2568,11 +2683,14 @@ body.gx-crystal::after { opacity: 1; }
 
                     {/* ปุ่มแยกประเภทรายการบัญชี */}
                     <div className="flex flex-wrap bg-gray-200 p-1 rounded-xl w-fit gap-1">
+                        <button onClick={() => setLedgerTab('pos_only')} className={`px-4 py-2 text-xs font-bold rounded-lg transition ${ledgerTab === 'pos_only' ? 'bg-white text-green-700 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}>
+                            <i className="fas fa-cash-register mr-1.5"></i>เฉพาะขายสินค้า ({salesOnly.count})
+                        </button>
                         <button onClick={() => setLedgerTab('all')} className={`px-4 py-2 text-xs font-bold rounded-lg transition ${ledgerTab === 'all' ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}>
-                            <i className="fas fa-list mr-1.5"></i>รวมทุกรายการ
+                            <i className="fas fa-list mr-1.5"></i>รวมทุกรายการ ({monthRows.length})
                         </button>
                         <button onClick={() => setLedgerTab('sales')} className={`px-4 py-2 text-xs font-bold rounded-lg transition ${ledgerTab === 'sales' ? 'bg-white text-emerald-600 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}>
-                            <i className="fas fa-shopping-bag mr-1.5"></i>รายการขายหน้าร้าน / ซ่อม / จ่ายอื่นๆ
+                            <i className="fas fa-shopping-bag mr-1.5"></i>ขาย / ซ่อม / อื่นๆ
                         </button>
                         <button onClick={() => setLedgerTab('pawns')} className={`px-4 py-2 text-xs font-bold rounded-lg transition ${ledgerTab === 'pawns' ? 'bg-white text-purple-600 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}>
                             <i className="fas fa-hand-holding-usd mr-1.5"></i>รายการรับจำนำ / ไถ่ถอน
@@ -2618,8 +2736,8 @@ body.gx-crystal::after { opacity: 1; }
                                     {days.map(g => {
                                         const dInc = round2(g.items.reduce((s, r) => s + r.inc, 0));
                                         const dExp = round2(g.items.reduce((s, r) => s + r.exp, 0));
-                                        const dCost = round2(g.items.reduce((s, r) => s + ((r.kind === 'sale' || r.kind === 'repair' || r.kind === 'pawn_redeem') && r.cost ? r.cost : 0), 0));
-                                        const dProfit = round2(g.items.reduce((s, r) => s + (r.profit || 0), 0));
+                                        const dCost = round2(g.items.reduce((s, r) => s + rowCostForView(r), 0));
+                                        const dProfit = round2(g.items.reduce((s, r) => s + rowProfitForView(r), 0));
                                         return (
                                             <React.Fragment key={g.k}>
                                                 <tr className="bg-blue-100 border-t-4 border-blue-300 text-sm font-bold text-blue-900">
@@ -2652,7 +2770,7 @@ body.gx-crystal::after { opacity: 1; }
                                                                 {r.detail}
                                                                 {r.qty && r.qty !== '-' ? <span className="text-xs text-gray-400"> (x{r.qty})</span> : null}
                                                             </div>
-                                                            {(r.kind === 'sale' || r.kind === 'repair') && r.cost !== null && r.profit !== null && (
+                                                            {(isSaleRow(r) || r.kind === 'repair') && r.cost !== null && r.profit !== null && (
                                                                 <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
                                                                     <span className="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">ทุน ฿{fmtCompact(r.cost)}</span>
                                                                     <span className="text-gray-400">→</span>
@@ -2666,7 +2784,7 @@ body.gx-crystal::after { opacity: 1; }
                                                             )}
                                                         </td>
                                                         <td className="p-3.5 text-right font-semibold text-amber-700 whitespace-nowrap">
-                                                            {(r.kind === 'sale' || r.kind === 'repair' || r.kind === 'pawn_redeem') && r.cost !== null ? fmtCompact(r.cost) : <span className="text-gray-300">-</span>}
+                                                            {((isPawnTab && r.kind === 'pawn_redeem') || (!isPawnTab && (isSaleRow(r) || r.kind === 'repair'))) && r.cost !== null ? fmtCompact(r.cost) : <span className="text-gray-300">-</span>}
                                                         </td>
                                                         <td className="p-3.5 text-right font-bold text-green-600 whitespace-nowrap">
                                                             {r.inc ? fmtCompact(r.inc) : (r.kind === 'sale' ? '0' : '')}
@@ -2674,7 +2792,9 @@ body.gx-crystal::after { opacity: 1; }
                                                         </td>
                                                         <td className="p-3.5 text-right font-bold text-red-600 whitespace-nowrap">{r.exp ? fmtCompact(r.exp) : ''}</td>
                                                         <td className={`p-3.5 text-right font-bold whitespace-nowrap ${r.profit !== null && r.profit < 0 ? 'text-red-600' : 'text-purple-600'}`}>
-                                                            {(r.profit !== null && r.profit !== undefined) ? fmtCompact(r.profit) : <span className="text-gray-300">-</span>}
+                                                            {(isPawnTab ? (r.kind === 'pawn_renew' || r.kind === 'pawn_redeem') : isSaleRow(r)) && r.profit !== null && r.profit !== undefined
+                                                                ? fmtCompact(r.profit)
+                                                                : ((r.kind === 'pawn_renew' || r.kind === 'pawn_redeem') && r.profit ? <span className="text-[11px] font-medium text-gray-400" title="ดอกเบี้ยจำนำ (ไม่นำมารวมกับกำไรขาย)">จำนำ</span> : <span className="text-gray-300">-</span>)}
                                                         </td>
                                                         <td className="p-3.5 text-gray-500 text-xs">{r.note}</td>
                                                         <td className="p-3.5 text-center whitespace-nowrap">
@@ -2703,8 +2823,8 @@ body.gx-crystal::after { opacity: 1; }
                                         <td className="p-3.5 text-right text-amber-800">{fmtCompact(fTotalCost)}</td>
                                         <td className="p-3.5 text-right text-green-700">{fmtCompact(fPnl.totalIncome)}</td>
                                         <td className="p-3.5 text-right text-red-700">{fmtCompact(fPnl.totalExpense)}</td>
-                                        <td className={`p-3.5 text-right ${fPnl.totalRowProfit >= 0 ? 'text-purple-700' : 'text-red-700'}`}>{fmtCompact(fPnl.totalRowProfit)}</td>
-                                        <td className="p-3.5 text-blue-900 text-xs" colSpan={2}>กำไรสุทธิจริง ฿{fmtCompact(pnl.trueNetProfit)}</td>
+                                        <td className={`p-3.5 text-right ${fTotalProfit >= 0 ? 'text-purple-700' : 'text-red-700'}`}>{fmtCompact(fTotalProfit)}</td>
+                                        <td className="p-3.5 text-blue-900 text-xs" colSpan={2}>{isPawnTab ? `ดอกเบี้ยจำนำรวม ฿${fmtCompact(fTotalProfit)}` : `กำไรเฉพาะขาย ฿${fmtCompact(salesOnly.salesProfit)}`}</td>
                                     </tr>
                                 </tbody>
                             </table>
@@ -2963,6 +3083,192 @@ body.gx-crystal::after { opacity: 1; }
         };
 
         // ==========================================
+        // 3.8 ติดตามผู้ใช้งานระบบ (User Presence & Session Log)
+        // ==========================================
+        const fmtDurationMin = (ms) => {
+            const totalMin = Math.max(0, Math.floor((ms || 0) / 60000));
+            if (totalMin < 60) return `${totalMin} นาที`;
+            const hrs = Math.floor(totalMin / 60);
+            const mins = totalMin % 60;
+            return mins > 0 ? `${hrs} ชม. ${mins} นาที` : `${hrs} ชม.`;
+        };
+
+        const fmtDateTimeTH = (ts) => {
+            if (!ts) return '-';
+            const d = new Date(ts);
+            if (isNaN(d)) return '-';
+            return d.toLocaleString('th-TH', {
+                day: '2-digit', month: '2-digit', year: 'numeric',
+                hour: '2-digit', minute: '2-digit', second: '2-digit'
+            }) + ' น.';
+        };
+
+        const UsersTab = ({ showToast }) => {
+            const [sessions, setSessions] = useState([]);
+            const [filter, setFilter] = useState('all'); // 'all' | 'online' | 'offline'
+            const [now, setNow] = useState(Date.now());
+
+            // อัปเดตเวลาปัจจุบันทุก 15 วินาที เพื่อให้จำนวนนาทีที่ "อยู่ในระบบ" เดินสดๆ
+            useEffect(() => {
+                const timer = setInterval(() => setNow(Date.now()), 15000);
+                return () => clearInterval(timer);
+            }, []);
+
+            // ดึงข้อมูล Session จาก Firebase แบบ Real-time
+            useEffect(() => {
+                const ref = rtdb.ref('userSessions');
+                const onVal = (snap) => {
+                    const val = snap.val() || {};
+                    const list = Object.entries(val)
+                        .map(([id, data]) => ({ id, ...data }))
+                        .sort((a, b) => (b.loginAt || 0) - (a.loginAt || 0));
+                    setSessions(list);
+                };
+                ref.on('value', onVal);
+                return () => ref.off('value', onVal);
+            }, []);
+
+            const onlineSessions = sessions.filter(s => s.status === 'online');
+            const todayKey = dayKey(new Date());
+            const todaySessions = sessions.filter(s => s.loginAt && dayKey(new Date(s.loginAt)) === todayKey);
+
+            const filtered = useMemo(() => {
+                if (filter === 'online') return sessions.filter(s => s.status === 'online');
+                if (filter === 'offline') return sessions.filter(s => s.status !== 'online');
+                return sessions;
+            }, [sessions, filter]);
+
+            const handleClearOld = async () => {
+                if (!confirm('ต้องการลบประวัติการใช้งานที่ "ออกจากระบบแล้ว" ทั้งหมดใช่หรือไม่?')) return;
+                const updates = {};
+                sessions.filter(s => s.status !== 'online').forEach(s => { updates[s.id] = null; });
+                if (Object.keys(updates).length === 0) {
+                    showToast('ไม่มีประวัติเก่าให้ลบ');
+                    return;
+                }
+                await rtdb.ref('userSessions').update(updates).catch(() => {});
+                showToast('ล้างประวัติที่ออกจากระบบแล้วเรียบร้อย');
+            };
+
+            return (
+                <div className="space-y-6 page-fade-in">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                        <div>
+                            <h2 className="text-2xl font-bold text-gray-800">สถานะผู้ใช้งานระบบ (User Activity)</h2>
+                            <p className="text-xs text-gray-500 mt-0.5">อัปเดตแบบ Real-time แสดงเวลาเข้า-ออก และระยะเวลาที่อยู่ในระบบ</p>
+                        </div>
+                        <button onClick={handleClearOld} className="bg-white border border-red-200 text-red-600 px-4 py-2 rounded-xl text-sm font-bold hover:bg-red-50 shadow-sm transition">
+                            <i className="fas fa-trash-alt mr-1.5"></i>ล้างประวัติที่ออกแล้ว
+                        </button>
+                    </div>
+
+                    {/* การ์ดสรุป */}
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                        <div className="bg-white p-5 rounded-2xl shadow-sm border border-emerald-200 flex items-center justify-between">
+                            <div>
+                                <p className="text-xs text-emerald-700 font-bold mb-1">กำลังอยู่ในระบบตอนนี้</p>
+                                <h3 className="text-3xl font-extrabold text-emerald-600">{onlineSessions.length} <span className="text-sm font-medium text-gray-500">เซสชัน</span></h3>
+                            </div>
+                            <div className="w-12 h-12 bg-emerald-100 text-emerald-600 rounded-xl flex items-center justify-center">
+                                <i className="fas fa-user-check text-2xl"></i>
+                            </div>
+                        </div>
+                        <div className="bg-white p-5 rounded-2xl shadow-sm border border-blue-100 flex items-center justify-between">
+                            <div>
+                                <p className="text-xs text-blue-700 font-bold mb-1">เข้าใช้งานวันนี้</p>
+                                <h3 className="text-3xl font-extrabold text-blue-600">{todaySessions.length} <span className="text-sm font-medium text-gray-500">ครั้ง</span></h3>
+                            </div>
+                            <div className="w-12 h-12 bg-blue-100 text-blue-600 rounded-xl flex items-center justify-center">
+                                <i className="fas fa-right-to-bracket text-2xl"></i>
+                            </div>
+                        </div>
+                        <div className="bg-white p-5 rounded-2xl shadow-sm border border-gray-100 flex items-center justify-between">
+                            <div>
+                                <p className="text-xs text-gray-500 font-bold mb-1">ประวัติทั้งหมด</p>
+                                <h3 className="text-3xl font-extrabold text-gray-800">{sessions.length} <span className="text-sm font-medium text-gray-500">รายการ</span></h3>
+                            </div>
+                            <div className="w-12 h-12 bg-slate-100 text-slate-600 rounded-xl flex items-center justify-center">
+                                <i className="fas fa-clock-rotate-left text-2xl"></i>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* ปุ่มกรอง */}
+                    <div className="flex flex-wrap gap-2 bg-gray-200 p-1 rounded-xl w-fit">
+                        {[
+                            { key: 'all', label: `ทั้งหมด (${sessions.length})` },
+                            { key: 'online', label: `อยู่ในระบบ (${onlineSessions.length})` },
+                            { key: 'offline', label: `ออกแล้ว (${sessions.length - onlineSessions.length})` },
+                        ].map(b => (
+                            <button key={b.key} onClick={() => setFilter(b.key)} className={`px-4 py-2 rounded-lg text-xs font-bold transition ${filter === b.key ? 'bg-white text-blue-600 shadow-sm' : 'text-gray-600 hover:text-gray-900'}`}>
+                                {b.label}
+                            </button>
+                        ))}
+                    </div>
+
+                    {/* ตารางรายการเข้า-ออก */}
+                    <div className="bg-white rounded-2xl shadow-sm border border-gray-100 overflow-hidden">
+                        <div className="overflow-x-auto">
+                            <table className="w-full text-left min-w-[760px]">
+                                <thead className="bg-slate-50 text-slate-600 text-sm">
+                                    <tr>
+                                        <th className="p-4 border-b">ผู้ใช้งาน (User)</th>
+                                        <th className="p-4 border-b text-center">สถานะ</th>
+                                        <th className="p-4 border-b">เข้าใช้งานเมื่อ</th>
+                                        <th className="p-4 border-b">ออกเมื่อ</th>
+                                        <th className="p-4 border-b text-right">อยู่ในระบบ</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    {filtered.length === 0 ? (
+                                        <tr><td colSpan={5} className="p-8 text-center text-gray-400">ยังไม่มีข้อมูลการเข้าใช้งาน</td></tr>
+                                    ) : filtered.map(s => {
+                                        const isOnline = s.status === 'online';
+                                        const endTs = isOnline ? now : (s.logoutAt || now);
+                                        const durationMs = s.loginAt ? Math.max(0, endTs - s.loginAt) : 0;
+                                        return (
+                                            <tr key={s.id} className={`border-b text-sm transition ${isOnline ? 'bg-emerald-50/40 hover:bg-emerald-50' : 'hover:bg-gray-50'}`}>
+                                                <td className="p-4">
+                                                    <div className="font-bold text-gray-800 flex items-center gap-2">
+                                                        <span className={`w-2.5 h-2.5 rounded-full ${isOnline ? 'bg-emerald-500 animate-pulse' : 'bg-gray-300'}`}></span>
+                                                        {s.name || 'ไม่ระบุชื่อ'}
+                                                    </div>
+                                                    <div className="text-xs text-gray-500 ml-4">{s.email || '-'}</div>
+                                                </td>
+                                                <td className="p-4 text-center whitespace-nowrap">
+                                                    {isOnline ? (
+                                                        <span className="px-3 py-1 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700 border border-emerald-200">
+                                                            <i className="fas fa-circle text-[8px] mr-1.5 animate-pulse"></i>อยู่ในระบบ
+                                                        </span>
+                                                    ) : (
+                                                        <span className="px-3 py-1 rounded-full text-xs font-bold bg-gray-100 text-gray-600">
+                                                            ออกจากระบบแล้ว
+                                                        </span>
+                                                    )}
+                                                </td>
+                                                <td className="p-4 text-gray-700 whitespace-nowrap">{fmtDateTimeTH(s.loginAt)}</td>
+                                                <td className="p-4 whitespace-nowrap">
+                                                    {isOnline ? (
+                                                        <span className="text-emerald-700 font-bold text-xs">อยู่ในระบบ</span>
+                                                    ) : (
+                                                        <span className="text-gray-600">{fmtDateTimeTH(s.logoutAt)}</span>
+                                                    )}
+                                                </td>
+                                                <td className={`p-4 text-right font-bold whitespace-nowrap ${isOnline ? 'text-emerald-700' : 'text-gray-700'}`}>
+                                                    {fmtDurationMin(durationMs)}
+                                                </td>
+                                            </tr>
+                                        );
+                                    })}
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // ==========================================
         // 4. Main Application
         // ==========================================
         function App() {
@@ -3026,6 +3332,57 @@ body.gx-crystal::after { opacity: 1; }
                 });
                 return () => unsub();
             }, []);
+
+            // ===== ระบบบันทึกสถานะเข้า-ออก ผู้ใช้งาน (Presence) =====
+            const currentSessionRef = useRef(null);
+
+            useEffect(() => {
+                if (authState !== 'authenticated' && authState !== 'intro') return;
+                const user = auth.currentUser;
+                if (!user) return;
+
+                const connRef = rtdb.ref('.info/connected');
+                const onConn = (snap) => {
+                    if (snap.val() !== true) return;
+                    if (!currentSessionRef.current) {
+                        const newRef = rtdb.ref('userSessions').push();
+                        currentSessionRef.current = newRef;
+                        const name = user.displayName || (user.email || 'User').split('@')[0];
+                        newRef.set({
+                            uid: user.uid,
+                            name,
+                            email: user.email || '',
+                            status: 'online',
+                            loginAt: firebase.database.ServerValue.TIMESTAMP,
+                            logoutAt: null
+                        }).catch(() => {});
+                    }
+                    // หากผู้ใช้ปิดแท็บ/หลุดเน็ต Firebase จะอัปเดตสถานะและเวลาออกให้เองอัตโนมัติ
+                    currentSessionRef.current.onDisconnect().update({
+                        status: 'offline',
+                        logoutAt: firebase.database.ServerValue.TIMESTAMP
+                    });
+                };
+                connRef.on('value', onConn);
+                return () => { connRef.off('value', onConn); };
+            }, [authState]);
+
+            const handleLogout = async () => {
+                try {
+                    if (currentSessionRef.current) {
+                        await currentSessionRef.current.update({
+                            status: 'offline',
+                            logoutAt: firebase.database.ServerValue.TIMESTAMP
+                        });
+                        await currentSessionRef.current.onDisconnect().cancel().catch(() => {});
+                        currentSessionRef.current = null;
+                    }
+                } catch (e) {}
+                await auth.signOut();
+                setAuthState('login');
+                setUserRole('');
+                setUserName('');
+            };
 
             // บันทึกข้อมูลขึ้น Firebase Realtime Database (/shopData)
             const handleSyncToFirebase = async () => {
@@ -3178,6 +3535,7 @@ body.gx-crystal::after { opacity: 1; }
                 { id: 'pawn', label: 'ระบบรับจำนำ', icon: 'fas fa-exclamation-circle', role: 'all' },
                 { id: 'crm', label: 'ประวัติลูกค้า', icon: 'fas fa-users', role: 'all' },
                 { id: 'transactions', label: 'สมุดบัญชี รายรับ-รายจ่าย', icon: 'fas fa-book', role: 'admin' },
+                { id: 'users', label: 'ผู้ใช้งานออนไลน์', icon: 'fas fa-user-clock', role: 'admin' },
             ];
             const visibleMenus = menuItems.filter(m => m.role === 'all' || m.role === userRole);
 
@@ -3555,7 +3913,7 @@ body.gx-crystal::after { opacity: 1; }
                                     <div><p className="font-bold capitalize text-white">{userName || userRole}</p><p className="text-xs opacity-70">ออนไลน์</p></div>
                                 </div>
                                 <button onClick={() => { if (syncState !== 'saving') handleSyncToFirebase(); }} className={`w-full flex items-center px-3 py-2 mb-2 rounded-xl text-xs font-bold ${syncState === 'saved' ? 'bg-emerald-500/10 text-emerald-300' : syncState === 'error' ? 'bg-red-500/20 text-red-300' : 'bg-amber-500/10 text-amber-300'}`}><i className={`fas ${syncState === 'saved' ? 'fa-fire' : syncState === 'error' ? 'fa-triangle-exclamation' : 'fa-spinner fa-spin'} mr-2`}></i>{syncState === 'saved' ? 'เชื่อมต่อ Firebase แล้ว' : syncState === 'saving' ? 'กำลังบันทึก...' : syncState === 'error' ? 'บันทึกไม่สำเร็จ - แตะลองใหม่' : 'รอบันทึก...'}</button>
-                                <button onClick={() => { auth.signOut(); setAuthState('login'); setUserRole(''); setUserName(''); }} className="w-full flex items-center px-4 py-2.5 text-red-400 hover:bg-red-500/10 rounded-xl transition text-sm font-medium">
+                                <button onClick={handleLogout} className="w-full flex items-center px-4 py-2.5 text-red-400 hover:bg-red-500/10 rounded-xl transition text-sm font-medium">
                                     <i className="fas fa-sign-out-alt mr-3"></i> ออกจากระบบ
                                 </button>
                             </div>
@@ -3578,6 +3936,7 @@ body.gx-crystal::after { opacity: 1; }
                                     {activeTab === 'crm' && <CRMTab repairs={repairs} pawns={pawns} onPrintRepair={handlePrint} />}
                                     {activeTab === 'transactions' && <TransactionTab inventory={inventory} sales={sales} transactions={transactions} setTransactions={setTransactions} showToast={showToast} onPrint={handlePrint} taxConfig={taxConfig} onOpenTaxSettings={() => setShowTaxModal(true)} />}
                                     {activeTab === 'pos' && <POSTab inventory={inventory} setInventory={setInventory} addTransaction={addTransaction} addSale={s => setSales([...sales, s])} showToast={showToast} onPrint={handlePrint} taxConfig={taxConfig} onOpenTaxSettings={() => setShowTaxModal(true)} />}
+                                    {activeTab === 'users' && <UsersTab showToast={showToast} />}
                                     {showTaxModal && <TaxSettingsModal taxConfig={taxConfig} onSave={handleSaveTaxConfig} onClose={() => setShowTaxModal(false)} />}
                                 </div>
                             </div>
