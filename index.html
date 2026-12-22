@@ -822,7 +822,7 @@ body.gx-crystal::after { opacity: 1; }
                 totalExpense += r.exp;
                 if (r.profit !== null && r.profit !== undefined) totalRowProfit += r.profit;
 
-                if (r.kind === 'sale' || r.kind === 'repair') {
+                if (r.kind === 'repair' || isSaleRow(r)) {
                     salesGross += r.inc;
                     salesBase += (r.inc - r.vat);
                     totalVatOut += r.vat;
@@ -1640,7 +1640,7 @@ body.gx-crystal::after { opacity: 1; }
         };
 
         // --- 3.2 สต็อกสินค้า (Inventory) ---
-        const InventoryTab = ({ inventory, setInventory, userRole, addTransaction, showToast, onPrint, sales }) => {
+        const InventoryTab = ({ inventory, setInventory, userRole, addTransaction, showToast, onPrint, sales, transactions, setTransactions }) => {
             const [formData, setFormData] = useState({ 
                 sku: '', 
                 name: '', 
@@ -1678,6 +1678,22 @@ body.gx-crystal::after { opacity: 1; }
             const printOrderList = () => {
                 if (orderList.length === 0) return showToast('ยังไม่มีรายการสั่งของ');
                 onPrint('restock', { items: orderList, date: new Date().toLocaleDateString('th-TH', { day: 'numeric', month: 'long', year: 'numeric' }) });
+            };
+
+            // ===== ลบสินค้าออกจากระบบ =====
+            const [delTarget, setDelTarget] = useState(null);
+            const [delExpense, setDelExpense] = useState(false);
+            const isPurchaseOf = (t, id) => t.ref === id && String(t.detail || '').startsWith('ซื้อสินค้าเข้าสต็อก');
+            const confirmDelete = () => {
+                const item = delTarget;
+                // ลบเฉพาะรูปที่สินค้าอื่นไม่ได้ใช้ร่วมกัน
+                const used = new Set(inventory.filter(i => i.id !== item.id).flatMap(getItemImages));
+                deleteDriveImages([{ images: getItemImages(item).filter(u => !used.has(u)) }]);
+                setInventory(prev => prev.filter(i => i.id !== item.id));
+                removeFromOrder(item.id);
+                if (delExpense) setTransactions(prev => prev.filter(t => !isPurchaseOf(t, item.id)));
+                setDelTarget(null);
+                showToast(`ลบ ${item.name} ออกจากระบบแล้ว`);
             };
 
             const saveEdit = (e) => {
@@ -1836,6 +1852,9 @@ body.gx-crystal::after { opacity: 1; }
                                             {item.qty <= LOW_STOCK_THRESHOLD && (
                                                 <button onClick={() => addToOrder(item)} className="text-xs bg-orange-100 text-orange-700 px-3 py-1.5 rounded-lg hover:bg-orange-200 font-bold" title="สต็อกใกล้หมด - เพิ่มในรายการสั่งของ"><i className="fas fa-cart-plus mr-1"></i>สั่งของ</button>
                                             )}
+                                            {userRole === 'admin' && (
+                                                <button onClick={() => { setDelExpense(false); setDelTarget(item); }} className="text-xs bg-red-100 text-red-700 px-3 py-1.5 rounded-lg hover:bg-red-200 font-bold ml-1"><i className="fas fa-trash mr-1"></i>ลบ</button>
+                                            )}
                                         </td>
                                     </tr>
                                 ))}
@@ -1912,6 +1931,33 @@ body.gx-crystal::after { opacity: 1; }
                         document.body
                     )}
 
+                {delTarget && ReactDOM.createPortal(
+                        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-[70] p-4" onClick={() => setDelTarget(null)}>
+                            <div onClick={e => e.stopPropagation()} className="bg-white rounded-2xl p-6 w-full max-w-md space-y-4 modal-enter">
+                                <h3 className="text-lg font-bold text-gray-800"><i className="fas fa-trash text-red-500 mr-2"></i>ลบสินค้าออกจากระบบ?</h3>
+                                <div className="flex items-center gap-3">
+                                    <SafeImg src={getItemImages(delTarget)[0]} className="w-14 h-14 shrink-0 object-cover rounded-lg border" />
+                                    <div className="text-sm">
+                                        <div className="font-bold text-gray-800">{delTarget.name}</div>
+                                        <div className="text-gray-500">SKU {delTarget.sku || '-'} · คงเหลือ {delTarget.qty} ชิ้น</div>
+                                    </div>
+                                </div>
+                                <p className="text-sm text-red-600">สินค้าและรูปจะถูกลบถาวร กู้คืนไม่ได้ ส่วนประวัติการขายเดิมยังอยู่</p>
+                                {transactions.some(t => isPurchaseOf(t, delTarget.id)) && (
+                                    <label className="flex items-start gap-2 text-sm text-gray-700">
+                                        <input type="checkbox" checked={delExpense} onChange={e => setDelExpense(e.target.checked)} className="mt-1" />
+                                        <span>ลบรายจ่าย "ซื้อสินค้าเข้าสต็อก" ในสมุดบัญชีด้วย (ติ๊กเฉพาะกรณีคีย์ผิด)</span>
+                                    </label>
+                                )}
+                                <div className="flex gap-3">
+                                    <button type="button" onClick={() => setDelTarget(null)} className="flex-1 border py-2.5 rounded-xl font-bold text-gray-600 hover:bg-gray-50">ยกเลิก</button>
+                                    <button type="button" onClick={confirmDelete} className="flex-1 bg-red-600 text-white py-2.5 rounded-xl font-bold hover:bg-red-700 shadow-md">ลบสินค้า</button>
+                                </div>
+                            </div>
+                        </div>,
+                        document.body
+                    )}
+
                 {galleryItem && <ImageGallery item={galleryItem} onClose={() => setGalleryItem(null)} />}
                 </div>
             );
@@ -1953,7 +1999,7 @@ body.gx-crystal::after { opacity: 1; }
                 // 2) คำนวณ VAT 7% (ตามตั้งค่าร้าน) และกำไรงานซ่อม = รายได้ก่อน VAT - ต้นทุนอะไหล่
                 const rawPrice = Number(repair.price) || 0;
                 const v = calcVat(rawPrice, taxConfig?.vatMode || 'none', taxConfig?.vatRate || 7);
-                const partCost = part ? (Number(part.cost) || 0) : 0;
+                const partCost = part ? (Number(part.cost) || 0) : (Number(repair.cost) || 0); // ถ้าอะไหล่ถูกลบแล้ว ใช้ทุนที่บันทึกตอนรับงาน
                 const profit = round2(v.base - partCost);
 
                 setRepairs(repairs.map(r => r.id === id ? {
@@ -1964,8 +2010,8 @@ body.gx-crystal::after { opacity: 1; }
 
                 // 3) ลงสมุดบัญชี: ต้นทุนอะไหล่, รายรับ(รวม VAT), VAT 7%, และกำไรจริง
                 const vatTxt = v.vat > 0 ? ` | VAT ฿${fmtCompact(v.vat)}` : '';
-                const note = part
-                    ? `อะไหล่: ${part.name} | ทุน ฿${fmtCompact(partCost)} → ขาย ฿${fmtCompact(v.total)}${vatTxt} = กำไร ฿${fmtCompact(profit)}`
+                const note = (part || partId)
+                    ? `อะไหล่: ${part ? part.name : repair.partName} | ทุน ฿${fmtCompact(partCost)} → ขาย ฿${fmtCompact(v.total)}${vatTxt} = กำไร ฿${fmtCompact(profit)}`
                     : `ไม่ใช้อะไหล่ | ขาย ฿${fmtCompact(v.total)}${vatTxt} = กำไร ฿${fmtCompact(profit)}`;
                 addTransaction('รายรับ', `งานซ่อมบิล ${id} (${repair.model})`, v.total, 1, id, note, profit, part ? (part.sku || '') : '', partCost, v.vat);
                 showToast(part ? `จบงานซ่อม ตัดสต็อก ${part.name} และบันทึกกำไร ฿${fmtCompact(profit)} แล้ว` : `จบงานซ่อม บันทึกกำไร ฿${fmtCompact(profit)} แล้ว`);
@@ -2530,8 +2576,8 @@ body.gx-crystal::after { opacity: 1; }
                 if ((inc > 0) === (exp > 0) && !(inc === 0 && exp === 0)) { showToast('กรอกยอดรายรับ หรือ รายจ่าย อย่างใดอย่างหนึ่งเท่านั้น'); return; }
                 const nd = setDate(draft.date, r._d);
                 const costVal = draft.cost !== '' ? (parseFloat(draft.cost) || 0) : null;
-                const vatVal = draft.vat !== '' ? (parseFloat(draft.vat) || 0) : 0;
-                const isSaleOrRepair = r.kind === 'sale' || r.kind === 'repair';
+                let vatVal = draft.vat !== '' ? (parseFloat(draft.vat) || 0) : 0; if (inc !== r.inc && String(draft.vat) === String(r.vat || '') && r.vat > 0 && r.inc > 0) vatVal = round2(inc * r.vat / r.inc);
+                const isSaleOrRepair = r.kind === 'repair' || isSaleRow(r);
                 const profitVal = (isSaleOrRepair && costVal !== null && exp === 0)
                     ? round2(inc - vatVal - costVal)
                     : (draft.profit !== '' ? (parseFloat(draft.profit) || 0) : (inc > 0 && costVal !== null ? round2(inc - vatVal - costVal) : null));
@@ -2545,7 +2591,7 @@ body.gx-crystal::after { opacity: 1; }
                     vat: vatVal,
                     detail: draft.detail,
                     ref: draft.ref,
-                    note: draft.note,
+                    note: (draft.note === (r.note || '') && draft.note.startsWith('ทุน ฿') && profitVal !== null && (inc !== r.inc || costVal !== r.cost || vatVal !== r.vat)) ? `ทุน ฿${fmtCompact(costVal)} → ขาย ฿${fmtCompact(inc)}${vatVal > 0 ? ` | VAT ฿${fmtCompact(vatVal)}` : ''} = กำไร ฿${fmtCompact(profitVal)}` : draft.note,
                     profit: profitVal
                 } : t));
                 setEditIdx(null);
@@ -2769,6 +2815,7 @@ body.gx-crystal::after { opacity: 1; }
                                                             <div>
                                                                 {r.detail}
                                                                 {r.qty && r.qty !== '-' ? <span className="text-xs text-gray-400"> (x{r.qty})</span> : null}
+{(isSaleRow(r) || r.kind === 'repair') && [!r.cost && r.kind !== 'repair' && 'ไม่มีต้นทุน', r.cost > r.inc - r.vat && 'ขายต่ำกว่าทุน', taxConfig?.vatMode !== 'none' && !r.vat && 'ไม่ได้คิด VAT'].filter(Boolean).map(w => <span key={w} className="ml-1 px-1.5 py-0.5 rounded bg-red-50 text-red-700 border border-red-200 text-[10px] font-bold">⚠ {w}</span>)}
                                                             </div>
                                                             {(isSaleRow(r) || r.kind === 'repair') && r.cost !== null && r.profit !== null && (
                                                                 <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -3739,7 +3786,7 @@ body.gx-crystal::after { opacity: 1; }
                                 const rows = [...(pd.transactions || [])].sort((x, y) => (x._d || 0) - (y._d || 0));
                                 const money = (n) => (Number(n) || 0).toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
                                 const sum = (arr, f) => arr.reduce((t, r) => t + (Number(r[f]) || 0), 0);
-                                const sumCost = (arr) => arr.reduce((t, r) => t + ((r.kind === 'sale' || r.kind === 'repair' || r.kind === 'pawn_redeem') && r.cost ? Number(r.cost) : 0), 0);
+                                const sumCost = (arr) => arr.reduce((t, r) => t + ((r.kind === 'repair' || r.kind === 'pawn_redeem' || isSaleRow(r)) && r.cost ? Number(r.cost) : 0), 0);
                                 const dstr = (d) => d.toLocaleDateString('th-TH', { day: '2-digit', month: '2-digit', year: 'numeric' });
                                 const tCost = sumCost(rows), tInc = sum(rows, 'inc'), tVat = sum(rows, 'vat'), tExp = sum(rows, 'exp'), tProfit = sum(rows, 'profit');
                                 const pnl = pd.pnl || summarizePnL(rows);
@@ -3788,7 +3835,7 @@ body.gx-crystal::after { opacity: 1; }
                                                             <td style={{ whiteSpace: 'nowrap' }}>{dstr(r._d)}<div style={{ fontSize: '9px', color: '#555' }}>{r._d.toLocaleTimeString('th-TH', { hour: '2-digit', minute: '2-digit' })} น.</div></td>
                                                             <td style={{ fontFamily: 'monospace', fontSize: '9.5px' }}>{r._sku && <div><b>{r._sku}</b></div>}<div>{r.ref || ''}</div></td>
                                                             <td>{r.detail}{r.qty && r.qty !== '-' ? ` (x${r.qty})` : ''}</td>
-                                                            <td className="num">{(r.kind === 'sale' || r.kind === 'repair' || r.kind === 'pawn_redeem') && r.cost !== null ? money(r.cost) : ''}</td>
+                                                            <td className="num">{(r.kind === 'repair' || r.kind === 'pawn_redeem' || isSaleRow(r)) && r.cost !== null ? money(r.cost) : ''}</td>
                                                             <td className="num">{r.inc ? money(r.inc) : (r.kind === 'sale' ? '0.00' : '')}</td>
                                                             <td className="num">{r.vat ? money(r.vat) : ''}</td>
                                                             <td className="num">{r.exp ? money(r.exp) : ''}</td>
@@ -3930,7 +3977,7 @@ body.gx-crystal::after { opacity: 1; }
                             <div className="flex-1 overflow-auto p-4 sm:p-6 lg:p-8">
                                 <div className="max-w-7xl mx-auto h-full pb-20">
                                     {activeTab === 'dashboard' && <DashboardTab inventory={inventory} pawns={pawns} repairs={repairs} sales={sales} transactions={transactions} />}
-                                    {activeTab === 'inventory' && <InventoryTab sales={sales} inventory={inventory} setInventory={setInventory} userRole={userRole} addTransaction={addTransaction} showToast={showToast} onPrint={handlePrint} />}
+                                    {activeTab === 'inventory' && <InventoryTab sales={sales} transactions={transactions} setTransactions={setTransactions} inventory={inventory} setInventory={setInventory} userRole={userRole} addTransaction={addTransaction} showToast={showToast} onPrint={handlePrint} />}
                                     {activeTab === 'repair' && <RepairTab repairs={repairs} setRepairs={setRepairs} inventory={inventory} setInventory={setInventory} addTransaction={addTransaction} showToast={showToast} onPrint={handlePrint} taxConfig={taxConfig} />}
                                     {activeTab === 'pawn' && <PawnTab onPrint={handlePrint} pawns={pawns} setPawns={setPawns} setTransactions={setTransactions} showToast={showToast} addTransaction={addTransaction} />}
                                     {activeTab === 'crm' && <CRMTab repairs={repairs} pawns={pawns} onPrintRepair={handlePrint} />}
