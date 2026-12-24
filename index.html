@@ -44,137 +44,37 @@
     </script>
 
     <style>
-        /* Instant Boot Loader (แสดงทันทีระหว่างมือถือโหลด/แปลงโค้ด) */
-        .gp-boot {
-            min-height: 100vh;
-            min-height: 100dvh;
-            display: flex;
-            flex-direction: column;
-            align-items: center;
-            justify-content: center;
-            gap: 14px;
-            background: linear-gradient(160deg, #e6effb 0%, #f8fafc 100%);
-            color: #1e293b;
-            font-family: system-ui, -apple-system, sans-serif;
-            padding: 24px;
-            text-align: center;
+        .gp-boot{min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:linear-gradient(160deg,#e6effb 0%,#f8fafc 100%);color:#1e293b;font-family:system-ui,-apple-system,sans-serif;padding:24px;text-align:center}
+        .gp-boot-spin{width:44px;height:44px;border-radius:999px;border:4px solid rgba(37,99,235,.16);border-top-color:#2563eb;animation:gpBootSpin .75s linear infinite}
+        @keyframes gpBootSpin{to{transform:rotate(360deg)}}
+        @media print{
+            .print\:hidden{display:none!important}.print\:block{display:block!important}.print\:overflow-visible{overflow:visible!important}.print\:h-auto{height:auto!important}.print\:bg-white{background-color:#fff!important}
+            body{background-color:#fff!important;margin:0;padding:0}
+            @page{size:A4;margin:20mm}@page ledger{size:A4 landscape;margin:10mm 12mm}
+            .ledger-print{page:ledger;font-size:11px;color:#000}.ledger-print table{width:100%;border-collapse:collapse}.ledger-print th,.ledger-print td{border:1px solid #333;padding:3px 6px;vertical-align:top}.ledger-print thead{display:table-header-group}.ledger-print tr{page-break-inside:avoid;break-inside:avoid}.ledger-print .num{text-align:right;white-space:nowrap}
         }
-        .gp-boot-spin {
-            width: 44px;
-            height: 44px;
-            border-radius: 999px;
-            border: 4px solid rgba(37, 99, 235, 0.16);
-            border-top-color: #2563eb;
-            animation: gpBootSpin 0.75s linear infinite;
-        }
-        @keyframes gpBootSpin { to { transform: rotate(360deg); } }
-
-        /* สไตล์สำหรับการพิมพ์ (A4 Print) */
-        @media print {
-            .print\:hidden { display: none !important; }
-            .print\:block { display: block !important; }
-            .print\:overflow-visible { overflow: visible !important; }
-            .print\:h-auto { height: auto !important; }
-            .print\:bg-white { background-color: white !important; }
-            body { background-color: white !important; margin: 0; padding: 0; }
-            @page { size: A4; margin: 20mm; }
-            @page ledger { size: A4 landscape; margin: 10mm 12mm; }
-            .ledger-print { page: ledger; font-size: 11px; color: #000; }
-            .ledger-print table { width: 100%; border-collapse: collapse; }
-            .ledger-print th, .ledger-print td { border: 1px solid #333; padding: 3px 6px; vertical-align: top; }
-            .ledger-print thead { display: table-header-group; }
-            .ledger-print tr { page-break-inside: avoid; break-inside: avoid; }
-            .ledger-print .num { text-align: right; white-space: nowrap; }
-        }
-        html, body {
-            overflow-x: hidden;
-            max-width: 100vw;
-            font-family: 'Inter', system-ui, -apple-system, sans-serif;
-            -webkit-text-size-adjust: 100%;
-            text-size-adjust: 100%;
-            -webkit-tap-highlight-color: transparent;
-        }
-
-        /* ล็อกขนาดหน้าจอบนมือถือ/แท็บเล็ต: ห้ามซูมด้วยการถ่างนิ้ว / แตะสองครั้ง (ยังเลื่อนหน้าขึ้นลง-ซ้ายขวาได้ปกติ) */
-        *, *::before, *::after { touch-action: pan-x pan-y; }
-        @media (pointer: coarse) {
-            input, select, textarea { font-size: 16px !important; }
-        }
-
-        /* Mobile App Shell Helpers */
-        .app-bottom-nav {
-            padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
-        }
-        .app-header-safe {
-            padding-top: env(safe-area-inset-top);
-        }
-        .app-sheet-enter {
-            animation: appSheetUp 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-        }
-        @keyframes appSheetUp {
-            from { opacity: 0; transform: translateY(100%); }
-            to { opacity: 1; transform: translateY(0); }
-        }
-
-        /* Animation เคลื่อนไหวในการเปลี่ยนหน้า */
-        .page-fade-in {
-            animation: fadeInSlide 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-        }
-
-        @keyframes fadeInSlide {
-            from {
-                opacity: 0;
-                transform: translateY(8px);
-            }
-            to {
-                opacity: 1;
-                transform: none;
-            }
-        }
-
-        /* Modal scale transition */
-        .modal-enter {
-            animation: modalScale 0.2s ease-out forwards;
-        }
-
-        @keyframes modalScale {
-            from {
-                opacity: 0;
-                transform: scale(0.96);
-            }
-            to {
-                opacity: 1;
-                transform: none;
-            }
-        }
-
-        /* อนิเมชั่นหน้าเข้าสู่ระบบ (Intro หลังล็อกอิน — ปรับให้กระชับและเร็วขึ้น 1.5 วินาที) */
-        .gp-intro { position: fixed; inset: 0; z-index: 9999; overflow: hidden; display: flex; align-items: center; justify-content: center;
-            background: radial-gradient(120% 90% at 50% 40%, #1e3a8a 0%, #0f172a 55%, #05070f 100%); color: #fff;
-            animation: gpIntroOut 0.32s ease-in 1.15s forwards; }
-        .gp-intro-rays { position: absolute; left: -50%; top: -50%; width: 200%; height: 200%;
-            background: repeating-conic-gradient(from 0deg, rgba(147,197,253,.14) 0deg 4deg, transparent 4deg 15deg);
-            -webkit-mask-image: radial-gradient(closest-side, #000 15%, transparent 100%); mask-image: radial-gradient(closest-side, #000 15%, transparent 100%);
-            animation: gpIntroSpin 14s linear infinite; }
-        .gp-intro-content { position: relative; display: flex; flex-direction: column; align-items: center; padding: 0 24px; text-align: center; }
-        .gp-intro-card { width: min(68vw, 240px); padding: 18px; border-radius: 26px; background: rgba(255,255,255,.96); opacity: 0;
-            box-shadow: 0 0 0 1px rgba(255,255,255,.7), 0 0 42px rgba(96,165,250,.45), 0 18px 40px rgba(0,0,0,.4);
-            animation: gpIntroLogo 0.45s cubic-bezier(.16,1,.3,1) 0.05s forwards; }
-        .gp-intro-card img { display: block; width: 100%; height: auto; object-fit: contain; }
-        .gp-intro-title { margin-top: 20px; font-size: clamp(1.5rem, 6.5vw, 2.5rem); font-weight: 800; letter-spacing: .04em; white-space: nowrap;
-            opacity: 0; animation: gpIntroUp .38s ease .22s forwards; }
-        .gp-intro-sub { margin-top: 6px; font-size: .92rem; color: #bfdbfe; opacity: 0; animation: gpIntroUp .35s ease .32s forwards; }
-        .gp-intro-bar-wrap { position: absolute; left: 50%; bottom: 12%; transform: translateX(-50%); width: min(66vw, 220px); height: 4px;
-            border-radius: 999px; background: rgba(255,255,255,.18); overflow: hidden; }
-        .gp-intro-bar { height: 100%; width: 0; border-radius: 999px; background: linear-gradient(90deg, #60a5fa, #f472b6, #34d399);
-            animation: gpIntroBar 1.15s linear forwards; }
-        .gp-intro-skip { position: absolute; top: max(16px, env(safe-area-inset-top)); right: 16px; padding: 8px 14px; border-radius: 999px; cursor: pointer;
-            border: 1px solid rgba(255,255,255,.45); background: rgba(255,255,255,.16); color: #fff; font-size: .85rem; font-weight: 600; }
-        @keyframes gpIntroOut { from { opacity: 1; } to { opacity: 0; } }
-        @keyframes gpIntroSpin { to { transform: rotate(360deg); } }
-        @keyframes gpIntroLogo { from { opacity: 0; transform: scale(.78); } to { opacity: 1; transform: scale(1); } }
-        @keyframes gpIntroUp { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: none; } }
-        @keyframes gpIntroBar { to { width: 100%; } }
+        html,body{overflow-x:hidden;max-width:100vw;font-family:'Inter',system-ui,-apple-system,sans-serif;-webkit-text-size-adjust:100%;text-size-adjust:100%;-webkit-tap-highlight-color:transparent}
+        *,*::before,*::after{touch-action:pan-x pan-y}
+        @media(pointer:coarse){input,select,textarea{font-size:16px!important}}
+        .app-bottom-nav{padding-bottom:max(.5rem,env(safe-area-inset-bottom))}
+        .app-header-safe{padding-top:env(safe-area-inset-top)}
+        .app-sheet-enter{animation:appSheetUp .24s cubic-bezier(.16,1,.3,1) forwards}
+        @keyframes appSheetUp{from{opacity:0;transform:translateY(100%)}to{opacity:1;transform:translateY(0)}}
+        .page-fade-in{animation:fadeInSlide .25s cubic-bezier(.16,1,.3,1) forwards}
+        @keyframes fadeInSlide{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+        .modal-enter{animation:modalScale .2s ease-out forwards}
+        @keyframes modalScale{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:none}}
+        .gp-intro{position:fixed;inset:0;z-index:9999;overflow:hidden;display:flex;align-items:center;justify-content:center;background:radial-gradient(120% 90% at 50% 40%,#1e3a8a 0%,#0f172a 55%,#05070f 100%);color:#fff;animation:gpIntroOut .32s ease-in 1.15s forwards}
+        .gp-intro-rays{position:absolute;left:-50%;top:-50%;width:200%;height:200%;background:repeating-conic-gradient(from 0deg,rgba(147,197,253,.14) 0deg 4deg,transparent 4deg 15deg);-webkit-mask-image:radial-gradient(closest-side,#000 15%,transparent 100%);mask-image:radial-gradient(closest-side,#000 15%,transparent 100%);animation:gpIntroSpin 14s linear infinite}
+        .gp-intro-content{position:relative;display:flex;flex-direction:column;align-items:center;padding:0 24px;text-align:center}
+        .gp-intro-card{width:min(68vw,240px);padding:18px;border-radius:26px;background:rgba(255,255,255,.96);opacity:0;box-shadow:0 0 0 1px rgba(255,255,255,.7),0 0 42px rgba(96,165,250,.45),0 18px 40px rgba(0,0,0,.4);animation:gpIntroLogo .45s cubic-bezier(.16,1,.3,1) .05s forwards}
+        .gp-intro-card img{display:block;width:100%;height:auto;object-fit:contain}
+        .gp-intro-title{margin-top:20px;font-size:clamp(1.5rem,6.5vw,2.5rem);font-weight:800;letter-spacing:.04em;white-space:nowrap;opacity:0;animation:gpIntroUp .38s ease .22s forwards}
+        .gp-intro-sub{margin-top:6px;font-size:.92rem;color:#bfdbfe;opacity:0;animation:gpIntroUp .35s ease .32s forwards}
+        .gp-intro-bar-wrap{position:absolute;left:50%;bottom:12%;transform:translateX(-50%);width:min(66vw,220px);height:4px;border-radius:999px;background:rgba(255,255,255,.18);overflow:hidden}
+        .gp-intro-bar{height:100%;width:0;border-radius:999px;background:linear-gradient(90deg,#60a5fa,#f472b6,#34d399);animation:gpIntroBar 1.15s linear forwards}
+        .gp-intro-skip{position:absolute;top:max(16px,env(safe-area-inset-top));right:16px;padding:8px 14px;border-radius:999px;cursor:pointer;border:1px solid rgba(255,255,255,.45);background:rgba(255,255,255,.16);color:#fff;font-size:.85rem;font-weight:600}
+        @keyframes gpIntroOut{from{opacity:1}to{opacity:0}}@keyframes gpIntroSpin{to{transform:rotate(360deg)}}@keyframes gpIntroLogo{from{opacity:0;transform:scale(.78)}to{opacity:1;transform:scale(1)}}@keyframes gpIntroUp{from{opacity:0;transform:translateY(10px)}to{opacity:1;transform:none}}@keyframes gpIntroBar{to{width:100%}}
     </style>
 
 <style id="theme-style">
@@ -726,43 +626,11 @@ body:has(.fixed.inset-0[class*="bg-black"]) .overflow-y-auto:not(.fixed *), body
             return Number.isInteger(v) ? v.toLocaleString('th-TH') : v.toLocaleString('th-TH', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
         };
         const calcVat = (amount, mode = 'none', rate = 7) => {
-            const a = Number(amount) || 0;
-            const r = Number(rate) || 0;
+            const a = Number(amount) || 0, r = Number(rate) || 0;
             if (!r || mode === 'none') return { base: round2(a), vat: 0, total: round2(a) };
-            if (mode === 'excluded') {
-                const vat = round2(a * r / 100);
-                return { base: round2(a), vat, total: round2(a + vat) };
-            }
+            if (mode === 'excluded') { const vat = round2(a * r / 100); return { base: round2(a), vat, total: round2(a + vat) }; }
             const base = round2(a / (1 + r / 100));
-            const vat = round2(a - base);
-            return { base, vat, total: round2(a) };
-        };
-        const thaiBahtText = (num) => {
-            const val = round2(Math.abs(Number(num) || 0));
-            if (val === 0) return 'ศูนย์บาทถ้วน';
-            const digits = ['', 'หนึ่ง', 'สอง', 'สาม', 'สี่', 'ห้า', 'หก', 'เจ็ด', 'แปด', 'เก้า'];
-            const places = ['', 'สิบ', 'ร้อย', 'พัน', 'หมื่น', 'แสน', 'ล้าน'];
-            const readInt = (n) => {
-                if (n === 0) return '';
-                if (n >= 1000000) return readInt(Math.floor(n / 1000000)) + 'ล้าน' + readInt(n % 1000000);
-                const s = String(n);
-                let out = '';
-                for (let i = 0; i < s.length; i++) {
-                    const d = Number(s[i]);
-                    const pos = s.length - 1 - i;
-                    if (d === 0) continue;
-                    if (pos === 0 && d === 1 && s.length > 1) out += 'เอ็ด';
-                    else if (pos === 1 && d === 2) out += 'ยี่สิบ';
-                    else if (pos === 1 && d === 1) out += 'สิบ';
-                    else out += digits[d] + places[pos];
-                }
-                return out;
-            };
-            const baht = Math.floor(val);
-            const satang = Math.round((val - baht) * 100);
-            let txt = (baht > 0 ? readInt(baht) + 'บาท' : '');
-            txt += satang > 0 ? readInt(satang) + 'สตางค์' : 'ถ้วน';
-            return (Number(num) < 0 ? 'ลบ' : '') + txt;
+            return { base, vat: round2(a - base), total: round2(a) };
         };
 
         const classifyTx = (t) => {
@@ -1871,7 +1739,6 @@ body:has(.fixed.inset-0[class*="bg-black"]) .overflow-y-auto:not(.fixed *), body
         // --- 3.5 ลูกค้าสัมพันธ์ (CRM) ---
         const CRMTab = ({ repairs, pawns, sales, transactions, onPrint }) => {
             const [query, setQuery] = useState('');
-            const ACTIVE = ['อยู่ในระหว่างจำนำ', 'อยู่ในระหว่างหลุดจำนำ'];
             const norm = (v) => String(v ?? '').normalize('NFC').toLowerCase().replace(/เเ/g, 'แ').replace(/ํา/g, 'ำ').replace(/[\s\-.()\u200B-\u200D\uFEFF]/g, '');
             const th = (ymd) => ymd && !isNaN(new Date(ymd)) ? new Date(ymd.length === 10 ? ymd + 'T00:00:00' : ymd).toLocaleDateString('th-TH', { day: 'numeric', month: 'short', year: 'numeric' }) : '-';
             const baht = (n) => '฿' + (Number(n) || 0).toLocaleString();
@@ -1938,7 +1805,6 @@ body:has(.fixed.inset-0[class*="bg-black"]) .overflow-y-auto:not(.fixed *), body
             const [selectedMonth, setSelectedMonth] = useState(() => new Date().getMonth());
             const [selectedYear, setSelectedYear] = useState(() => new Date().getFullYear());
             const [ledgerTab, setLedgerTab] = useState('pos_only');
-            const [showPnL, setShowPnL] = useState(false);
             const [showAdd, setShowAdd] = useState(false);
             const blank = () => ({ date: dayKey(new Date()), type: 'รายรับ', detail: '', ref: '', amount: '', cost: '', vat: '', note: '', profit: '' });
             const [nr, setNr] = useState(blank());
@@ -2077,7 +1943,6 @@ body:has(.fixed.inset-0[class*="bg-black"]) .overflow-y-auto:not(.fixed *), body
             const [galleryItem, setGalleryItem] = useState(null);
             const [cartVatMode, setCartVatMode] = useState(taxConfig?.vatMode || 'included');
             const [customer, setCustomer] = useState({ name: '', taxId: '', address: '' });
-            const [showCustomerBox, setShowCustomerBox] = useState(false);
 
             useEffect(() => { if (taxConfig?.vatMode) setCartVatMode(taxConfig.vatMode); }, [taxConfig?.vatMode]);
             const vatRate = Number(taxConfig?.vatRate) || 7;
@@ -2130,7 +1995,7 @@ body:has(.fixed.inset-0[class*="bg-black"]) .overflow-y-auto:not(.fixed *), body
                 const hasCustomer = customer.name.trim() || customer.taxId.trim() || customer.address.trim();
                 const sale = { id: saleId, date: new Date().toISOString(), subtotal: cartCalc.subtotal, vat: cartCalc.vat, total: cartCalc.total, totalCost: cartCalc.totalCost, totalProfit: cartCalc.totalProfit, vatMode: cartVatMode, vatRate, customer: hasCustomer ? { ...customer } : null, items: cartCalc.items };
                 addSale(sale); onPrint('sale', sale);
-                setCart([]); setCustomer({ name: '', taxId: '', address: '' }); setShowCustomerBox(false); setMobileCartOpen(false);
+                setCart([]); setCustomer({ name: '', taxId: '', address: '' }); setMobileCartOpen(false);
                 showToast(`รับชำระ ฿${fmtCompact(cartCalc.total)} สำเร็จ!`);
             };
 
